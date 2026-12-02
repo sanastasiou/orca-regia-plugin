@@ -1016,3 +1016,66 @@ export async function leggiRegistro(dip: Dipendenze, nome: string, cartella = SA
     return null
   }
 }
+
+const SSH_CI_GATE = /^ssh:\/\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._/~-]+)$/
+
+/**
+ * Stato live del closed-loop CI gate (`ci-gate-state.json`). Facoltativo e silente dove non configurato:
+ * legge `~/.config/orca-fleet/ci-gate-source` (`ssh://host/path`, `http(s)://...`, o file locale) oppure
+ * il file locale `~/.local/share/orca-fleet/ci-gate-state.json`.
+ */
+export async function leggiCiGate(dip: Dipendenze): Promise<import('./protocol').CiGateStato | null> {
+  const parse = (raw: string): import('./protocol').CiGateStato | null => {
+    try {
+      const d = JSON.parse(raw)
+      if (!d || d.version !== 1 || !Array.isArray(d.prs) || !Array.isArray(d.deploys) || !d.summary) return null
+      return d
+    } catch {
+      return null
+    }
+  }
+
+  let source = ''
+  try {
+    const cfgDir = `${dip.casa}/.config/orca-fleet`
+    if ((await dip.elenca(cfgDir)).includes('ci-gate-source')) {
+      source = (await dip.leggiFile(`${cfgDir}/ci-gate-source`)).trim().split(/\r?\n/)[0].trim()
+    }
+  } catch {
+    source = ''
+  }
+
+  if (source) {
+    const m = SSH_CI_GATE.exec(source)
+    if (m) {
+      try {
+        const out = await dip.lancia('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', m[1], `cat ${m[2]}`], 5_000)
+        return parse(out)
+      } catch {
+        return null
+      }
+    }
+    if (/^https?:\/\//i.test(source)) {
+      try {
+        const res = await fetch(source, { signal: AbortSignal.timeout(3_000) })
+        if (!res.ok) return null
+        return parse(await res.text())
+      } catch {
+        return null
+      }
+    }
+    try {
+      return parse(await dip.leggiFile(espandi(source, dip.casa)))
+    } catch {
+      return null
+    }
+  }
+
+  try {
+    const dataDir = `${dip.casa}/.local/share/orca-fleet`
+    if (!(await dip.elenca(dataDir)).includes('ci-gate-state.json')) return null
+    return parse(await dip.leggiFile(`${dataDir}/ci-gate-state.json`))
+  } catch {
+    return null
+  }
+}

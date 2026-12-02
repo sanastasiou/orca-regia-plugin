@@ -5,7 +5,7 @@
 // messaggio o di un prompt.
 import { EDIZIONE } from './edizione'
 import { NOME, opzioniPredefinite, type Opzioni } from './opzioni'
-import type { Agente, AltraChat, Attesa, Bot, Coda, Domanda, Figlio, Fonti, Messaggio, OffertaBot, Progetto, Prova, Quadro, Scheda, VoceCoda } from './protocol'
+import type { Agente, AltraChat, Attesa, Bot, CiGateStato, Coda, Domanda, Figlio, Fonti, Messaggio, OffertaBot, Progetto, Prova, Quadro, Scheda, VoceCoda } from './protocol'
 
 type Grezzo = any
 
@@ -1441,6 +1441,8 @@ export type Ingressi = {
   fermo?: boolean
   /** Le prove della sandbox, vive e appena finite. Null o assente: su questa macchina la sandbox non c'è. */
   sandbox?: { prove: Prova[] } | null
+  /** Stato live del closed-loop CI gate. Null o assente: spento / non configurato. */
+  ciGate?: CiGateStato | null
 }
 
 export function componi(x: Ingressi): Quadro {
@@ -1575,6 +1577,7 @@ export function componi(x: Ingressi): Quadro {
     ...(completo?.quadro ?? {}),
     fermo: Boolean(x.fermo),
     ...(x.sandbox ? { sandbox: { prove: x.sandbox.prove } } : {}),
+    ...(x.ciGate ? { ciGate: x.ciGate } : {}),
     fonti: {
       cli: { ok: Boolean(cli) && !x.cli.errore, quando: x.cli.quando, errore: x.cli.errore, ...(cli?.parziale && !x.cli.errore ? { parziale: cli.parziale } : {}), ...(cli?.server?.length && !EDIZIONE.senzaServer ? { server: cli.server.map(({ via, nome, letto, ok }) => ({ via, nome, letto, ok })) } : {}) },
       motore: { ok: motoreVivo, aggiornato: motore?.aggiornato ?? null, errore: x.motore.errore, spento: Boolean(x.motoreSpento), ...(agenti.some((a) => a.vecchio !== undefined) ? { ultimi: true } : {}) },

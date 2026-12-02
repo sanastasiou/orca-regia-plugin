@@ -368,6 +368,88 @@ export type Prova = {
   finita?: number
 }
 
+export type CiGateRca = {
+  state: string
+  round?: number
+  maxRounds?: number
+  hunterModel?: string | null
+  reviewerModel?: string | null
+  verdict?: string | null
+  confidence?: string | null
+  failingStep?: string | null
+  pipelineNumber?: number | null
+  pipelineUrl?: string | null
+  summary?: string | null
+  fixBrief?: string | null
+  deliveredToLead?: boolean
+  deliveryNote?: string | null
+}
+
+export type CiGatePr = {
+  repo: string
+  shortRepo: string
+  number: number
+  title: string
+  url: string
+  lead: string
+  leadId: string
+  headSha: string
+  stage: string
+  review: {
+    passed: boolean
+    tier: string
+    required: string[]
+    approved: string[]
+    changesRequested: string[]
+    feedbackDelivery?: { delivered?: boolean; queued?: boolean; note?: string } | null
+  }
+  mq: {
+    state: string
+    status?: string
+    labels?: string[]
+    pipelineNumber?: number | null
+    pipelineStatus?: string | null
+    pipelineUrl?: string | null
+  }
+  rca?: CiGateRca | null
+}
+
+export type CiGateDeploy = {
+  repo: string
+  shortRepo: string
+  branch: string
+  pipelineNumber: number
+  pipelineUrl: string
+  commitSha: string
+  lead: string
+  leadId: string
+  status: string
+  failingStep?: string | null
+  rca?: CiGateRca | null
+}
+
+export type CiGateStato = {
+  version: number
+  updatedAt: number
+  repos: string[]
+  prs: CiGatePr[]
+  deploys: CiGateDeploy[]
+  summary: {
+    openPrs: number
+    reviewPending: number
+    changesRequested: number
+    reviewApproved: number
+    inQueue: number
+    preMergeRunning: number
+    preMergeFailing: number
+    deployGreen: number
+    deployRunning: number
+    deployFailing: number
+    rcaActive: number
+    rcaVerified: number
+  }
+}
+
 export type Quadro = {
   quando: number
   /** Le animazioni sono spente nelle impostazioni: il pannello si comporta come con «riduci movimento». */
@@ -377,6 +459,8 @@ export type Quadro = {
    * c'è (un'altra macchina, la versione per lo store): lì il pannello non mostra niente che la riguardi.
    */
   sandbox?: { prove: Prova[] }
+  /** Stato live del closed-loop CI gate (Review gate -> gitea-mq -> Deploy + Hunter<->Reviewer RCA). */
+  ciGate?: CiGateStato
   /**
    * Le scelte già mandate dalla coda al bot scelto nel menu «Send choices to» e che valgono ancora (la voce
    * aspetta ancora una risposta, con la stessa domanda), per `chiaveScelta`: il pannello le mostra come

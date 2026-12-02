@@ -2393,3 +2393,101 @@ test('the proposed bot is named only from --name or from the bold text near "pro
   // Orca does not send a structured offer: such a field alone is nothing.
   assert.equal(offertaCreaBot({ status: 'needs_you', botCreateOffer: { proposal: { name: 'Quill' } } }, null), null)
 })
+
+test('closed-loop CI gate renders below Pull requests with Lead feedback rails and escapes hostile text', async () => {
+  const V = await import('../panel/viste.js')
+  const baseCli = normaCli(
+    {
+      bots: [
+        { id: 'b-oss', name: 'Quill-Lead', agent: 'antigravity' },
+        { id: 'b-mk3', name: 'Forge-Lead', agent: 'antigravity' }
+      ],
+      perBot: { 'b-oss': { item: { items: [] }, lavori: { workspaces: [] }, chat: { chats: [] } }, 'b-mk3': { item: { items: [] }, lavori: { workspaces: [] }, chat: { chats: [] } } },
+      schede: [],
+      automazioni: [],
+      posta: []
+    },
+    HOME
+  )
+
+  // Negative control: without ciGate, none of the closed-loop CI nodes appear
+  const qOff = componi({ adesso: NOW, cli: { parte: baseCli, quando: NOW, errore: null }, motore: { parte: null, errore: null }, motoreSpento: true, api: { workspaces: null }, botInArrivo: [], casa: HOME, opzioni: con({}) })
+  const htmlOff = V.panoramica(qOff, NOW)
+  assert.equal(htmlOff.includes('Review gate'), false)
+  assert.equal(htmlOff.includes('Hunter ↔ Reviewer'), false)
+
+  // Positive control: with ciGate, all 4 stages + Lead feedback rails + detail strip render and escape XSS
+  const qOn = componi({
+    adesso: NOW,
+    cli: { parte: baseCli, quando: NOW, errore: null },
+    motore: { parte: null, errore: null },
+    motoreSpento: true,
+    api: { workspaces: null },
+    botInArrivo: [],
+    casa: HOME,
+    opzioni: con({}),
+    ciGate: {
+      version: 1,
+      updatedAt: NOW,
+      repos: ['o/demo-lib', 'o/demo-app'],
+      prs: [
+        {
+          repo: 'o/demo-lib',
+          shortRepo: 'demo-lib',
+          number: 5,
+          title: 'Slice 2 <script>alert(1)</script>',
+          url: 'https://example.invalid/o/demo-lib/pulls/5',
+          lead: 'Quill-Lead',
+          leadId: 'quill-lead',
+          headSha: 'abc1234',
+          stage: 'changes_requested',
+          review: { passed: false, tier: 'M', required: ['gemini', 'qwen'], approved: [], changesRequested: ['bot-gemini', 'bot-qwen'] },
+          mq: { state: 'blocked_review' },
+          rca: null
+        }
+      ],
+      deploys: [
+        {
+          repo: 'o/demo-app',
+          shortRepo: 'demo-app',
+          branch: 'main',
+          pipelineNumber: 41,
+          pipelineUrl: 'https://example.invalid/repos/1/pipeline/41',
+          commitSha: 'deadbeef',
+          lead: 'Forge-Lead',
+          leadId: 'forge-lead',
+          status: 'failure',
+          failingStep: 'demo-app / retain',
+          rca: {
+            state: 'verified',
+            round: 1,
+            maxRounds: 3,
+            summary: 'Missing registry credentials in retention script',
+            fixBrief: 'Pass basic auth to DELETE in ci/retention.sh',
+            deliveredToLead: false,
+            deliveryNote: 'Lead paused; queued'
+          }
+        }
+      ],
+      summary: {
+        openPrs: 1,
+        reviewPending: 0,
+        changesRequested: 1,
+        reviewApproved: 0,
+        inQueue: 0,
+        preMergeRunning: 0,
+        preMergeFailing: 0,
+        deployGreen: 0,
+        deployRunning: 0,
+        deployFailing: 1,
+        rcaActive: 0,
+        rcaVerified: 1
+      }
+    }
+  })
+  const htmlOn = V.panoramica(qOn, NOW)
+  for (const needle of ['Review gate', 'Merge queue', 'Deploy', 'Hunter ↔ Reviewer', 'Review gate → Quill-Lead', 'Hunter ↔ Reviewer → Forge-Lead', 'demo-lib#5', 'demo-app main #41', 'Pass basic auth to DELETE']) {
+    assert.ok(htmlOn.includes(needle), `missing ${needle}`)
+  }
+  assert.equal(htmlOn.includes('<script>alert(1)</script>'), false)
+})

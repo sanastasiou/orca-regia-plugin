@@ -400,7 +400,11 @@ const DISEGNI = {
   '·coda': '<path d="M3.5 5.5h17M3.5 12h17M3.5 18.5h11"/><path class="p" d="M17 16.5h4v4h-4z"/>',
   '·worker': '<path d="M3 4.5h18v15H3zM7 9.5l3 2.5-3 2.5M12.5 15h4.5"/>',
   '·ufficio': '<path d="M3.5 3.5h7v7h-7zM13.5 3.5h7v7h-7zM3.5 13.5h7v7h-7z"/><path class="p" d="M13.5 13.5h7v7h-7z"/>',
-  '·pr': '<circle cx="6.5" cy="5.5" r="2.3"/><circle cx="6.5" cy="18.5" r="2.3"/><circle cx="17.5" cy="18.5" r="2.3"/><path d="M6.5 7.8v8.4M17.5 16.2V10c0-2-1-3-3-3h-3M13.5 4.5 11 7l2.5 2.5"/>'
+  '·pr': '<circle cx="6.5" cy="5.5" r="2.3"/><circle cx="6.5" cy="18.5" r="2.3"/><circle cx="17.5" cy="18.5" r="2.3"/><path d="M6.5 7.8v8.4M17.5 16.2V10c0-2-1-3-3-3h-3M13.5 4.5 11 7l2.5 2.5"/>',
+  '·review': '<path d="M4 5.5h16v13H4z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
+  '·mq': '<path d="M4 7h11M4 12h16M4 17h11"/><path d="M16.5 9.5L20 12l-3.5 2.5"/>',
+  '·deploy': '<path d="M12 4v11M8 8l4-4 4 4"/><path d="M4.5 19h15"/>',
+  '·rca': '<circle cx="10.5" cy="10.5" r="5.5"/><path d="M14.8 14.8L20 20M8.5 10.5h4"/>'
 }
 
 /** Per ogni bot: un disegno a quadretti ricavato dal nome, sempre lo stesso per lo stesso nome. */
@@ -610,6 +614,11 @@ export function flusso(q, ora) {
     }
   }
   const pr = q.schede.filter((s) => s.pr)
+  const cg = q.ciGate || null
+  const prAperte = cg ? Math.max(pr.length, cg.prs.length) : pr.length
+  const prRosse =
+    pr.filter((s) => controlli(s.pr) === 'errore').length +
+    (cg ? cg.summary.preMergeFailing : 0)
   return {
     lead: snodo ? snodo.nome : q.coda.bot,
     diTutti: Boolean(snodo),
@@ -619,7 +628,8 @@ export function flusso(q, ora) {
       ...q.botInArrivo.map((nome) => ({ nome, aperti: 0, ico: nome, foto: null, chat: null, previsto: true, stato: ['previsto', T.stato.comingSoon], figli: [], msg: 0, vivo: false, consegne: 0, inCorso: 0, msgWorker: 0, worker: [], fermi: 0 }))
     ],
     ufficio: contiTabellone(q),
-    pr: { aperte: pr.length, rosse: pr.filter((s) => controlli(s.pr) === 'errore').length },
+    pr: { aperte: prAperte, rosse: prRosse, cambi: cg ? cg.summary.changesRequested : 0 },
+    ciGate: cg,
     messaggiOggi: diOggi.length
   }
 }
@@ -852,9 +862,10 @@ function disegno(f, largo, vista = {}) {
   const arrivo = f.bot.map((_, i) => (posto(i).r ? canale(posto(i).c) - 3 : xb[i]))
   const mete = [...new Set(arrivo)].sort((x, y) => x - y)
   const lavoroDi = (b) => [b.consegne ? T.hover.handoffs(plurale(b.consegne, ...T.n.handoff), b.inCorso) : '', b.msgWorker ? T.hover.todayWithWorkers(messaggi(b.msgWorker)) : '']
-  const filiBot = [], carteBot = []
+  const filiBot = [], carteBot = [], posLead = new Map()
   f.bot.forEach((b, i) => {
     const { r } = posto(i), x = xb[i], su = cima[r]
+    posLead.set(b.nome.toLowerCase(), { x, su, y: su + altaRiga[r] / 2, nome: b.nome })
     // Dal centro parte un filo per ogni bot della prima riga e uno per ogni canale.
     const xa = xh + (mete.indexOf(arrivo[i]) - (mete.length - 1) / 2) * Math.min(26, (wh - 30) / Math.max(mete.length, 1))
     const chat = azApri(b.chat, 'bot:' + b.nome)
@@ -910,8 +921,172 @@ function disegno(f, largo, vista = {}) {
   }
   // 4. Le pull request: ci arriva il lavoro dei worker.
   if (!mostrati.some((w) => w.pr)) archi.push(arco(`M${m.tu[0]} ${yWkGiu} L${m.tu[0]} ${yPr - 2}`, 'fermo tratto', 0, info(T.hover.workersToPr, T.hover.noWorkerPr)))
-  const statoPr = f.pr.aperte ? `${f.pr.aperte} ${T.stato.open}${f.pr.rosse ? ` · ${f.pr.rosse} ${T.stato.failing}` : ''}` : T.diagramma.noneOpen
-  nodi.push({ x: m.tu[0], y: Y.pr, w: m.pr, h: A.pr, k: f.pr.rosse ? 'errore' : 'fermo', forma: 'riga', ico: '·pr', nome: T.diagramma.pullRequests, righe: [statoPr], dice: [T.diagramma.pullRequests, statoPr, T.hover.prLands] })
+  const statoPr = f.pr.aperte
+    ? `${f.pr.aperte} ${T.stato.open}${f.pr.rosse ? ` · ${f.pr.rosse} ${T.stato.failing}` : f.pr.cambi ? ` · ${f.pr.cambi} changes req` : ''}`
+    : T.diagramma.noneOpen
+  nodi.push({ x: m.tu[0], y: Y.pr, w: m.pr, h: A.pr, k: f.pr.rosse ? 'errore' : f.pr.cambi ? 'aspetta' : 'fermo', forma: 'riga', ico: '·pr', nome: T.diagramma.pullRequests, righe: [statoPr], dice: [T.diagramma.pullRequests, statoPr, T.hover.prLands] })
+
+  // 4b. Closed-loop CI gate sotto le Pull requests (solo quando ci-gate è attivo):
+  //     Pull requests -> Review gate -> Merge queue (gitea-mq) -> Deploy, e
+  //     Merge queue / Deploy (se rossi) -> Hunter <-> Reviewer -> feedback al Lead d'origine.
+  let fondoY = Y.pr + A.pr / 2 + 8
+  const cg = f.ciGate
+  if (cg) {
+    const sum = cg.summary || {}
+    const yPrGiu = Y.pr + A.pr / 2
+    const yGate = Y.pr + (largo ? 70 : 62)
+    const hGate = 44
+    const wGate = largo ? 216 : 102
+    const xRev = largo ? 166 : 58
+    const xMq = largo ? 450 : 170
+    const xDep = largo ? 734 : 282
+    const yRca = yGate + (largo ? 70 : 62)
+    const hRca = 44
+    const wRca = largo ? 320 : 228
+    const xRca = largo ? 592 : 170
+
+    // Stati dei tre cancelli + loop RCA
+    const revK = sum.changesRequested > 0 ? 'aspetta' : sum.reviewApproved > 0 && !sum.reviewPending ? 'finito' : 'fermo'
+    const revTxt =
+      sum.changesRequested > 0
+        ? `${sum.changesRequested} changes req`
+        : sum.reviewPending > 0
+          ? `${sum.reviewPending} awaiting review`
+          : sum.reviewApproved > 0
+            ? `${sum.reviewApproved} approved`
+            : 'idle'
+
+    const mqK = sum.preMergeFailing > 0 ? 'errore' : sum.preMergeRunning > 0 ? 'lavoro' : sum.inQueue > 0 ? 'aspetta' : 'fermo'
+    const mqTxt =
+      sum.preMergeFailing > 0
+        ? `${sum.preMergeFailing} ejected (CI red)`
+        : sum.preMergeRunning > 0
+          ? `${sum.preMergeRunning} testing gitea-mq`
+          : sum.inQueue > 0
+            ? `${sum.inQueue} queued`
+            : 'gitea-mq · idle'
+
+    const depK = sum.deployFailing > 0 ? 'errore' : sum.deployRunning > 0 ? 'lavoro' : sum.deployGreen > 0 ? 'finito' : 'fermo'
+    const depTxt =
+      sum.deployFailing > 0
+        ? `${sum.deployFailing} failing${sum.deployGreen ? ` · ${sum.deployGreen} green` : ''}`
+        : sum.deployRunning > 0
+          ? `${sum.deployRunning} deploying`
+          : sum.deployGreen > 0
+            ? `${sum.deployGreen} green`
+            : 'main · idle'
+
+    const rcaItems = [
+      ...(cg.prs || []).filter((p) => p.rca).map((p) => ({ chi: `${p.shortRepo}#${p.number}`, lead: p.lead, rca: p.rca })),
+      ...(cg.deploys || []).filter((d) => d.rca).map((d) => ({ chi: `${d.shortRepo} #${d.pipelineNumber}`, lead: d.lead, rca: d.rca }))
+    ]
+    const rcaAttivo = rcaItems.find((x) => x.rca.state === 'hunter_working' || x.rca.state === 'reviewer_checking')
+    const rcaVerif = rcaItems.find((x) => x.rca.state === 'verified')
+    const rcaPend = rcaItems.find((x) => x.rca.state === 'pending_rca')
+    const rcaK = rcaAttivo ? 'lavoro' : rcaVerif ? 'aspetta' : rcaPend ? 'errore' : 'previsto'
+    const rcaTxt = rcaAttivo
+      ? `round ${rcaAttivo.rca.round || 1}/${rcaAttivo.rca.maxRounds || 3} · ${rcaAttivo.rca.state === 'hunter_working' ? 'hunter' : 'reviewer'}`
+      : rcaVerif
+        ? `${sum.rcaVerified || 1} verified → ${tronca(rcaVerif.lead, largo ? 18 : 11)}`
+        : rcaPend
+          ? `pending · ${tronca(rcaPend.chi, largo ? 20 : 12)}`
+          : 'standby (all green)'
+
+    // Fili principali: Pull requests -> Review gate -> Merge queue -> Deploy
+    archi.push(
+      arco(
+        `M${m.tu[0]} ${yPrGiu} V${yPrGiu + 12} H${xRev} V${yGate - hGate / 2 - 2}`,
+        sum.changesRequested > 0 ? 'aspetta' : cg.prs?.length ? 'vivo' : 'fermo tratto',
+        cg.prs?.length || 0,
+        info('Pull requests → Review gate', 'Heavy CI stays off until cross-family Gitea reviews approve')
+      )
+    )
+    archi.push(
+      arco(
+        `M${xRev + wGate / 2} ${yGate} H${xMq - wGate / 2 - 2}`,
+        sum.inQueue > 0 || sum.reviewApproved > 0 ? 'vivo' : 'fermo tratto',
+        sum.inQueue || 0,
+        info('Review gate → Merge queue', 'Only approved PRs enter gitea-mq')
+      )
+    )
+    archi.push(
+      arco(
+        `M${xMq + wGate / 2} ${yGate} H${xDep - wGate / 2 - 2}`,
+        sum.deployRunning > 0 ? 'vivo' : sum.deployGreen > 0 ? 'finito' : 'fermo tratto',
+        0,
+        info('Merge queue → Deploy', 'gitea-mq merges to main only after Pre-Merge CI is green')
+      )
+    )
+
+    // Fili verso Hunter <-> Reviewer (da Merge queue e da Deploy)
+    const xRcaInMq = largo ? xRca - 70 : xRca - 46
+    const xRcaInDep = largo ? xRca + 70 : xRca + 46
+    archi.push(
+      arco(
+        `M${xMq} ${yGate + hGate / 2} V${yGate + hGate / 2 + 12} H${xRcaInMq} V${yRca - hRca / 2 - 2}`,
+        sum.preMergeFailing > 0 ? 'errore' : 'fermo tratto',
+        sum.preMergeFailing || 0,
+        info('Merge queue CI fail → Hunter ↔ Reviewer', 'Ejected gitea-mq failure triggers read-only Hunter ↔ Frontier Reviewer loop')
+      )
+    )
+    archi.push(
+      arco(
+        `M${xDep} ${yGate + hGate / 2} V${yGate + hGate / 2 + 12} H${xRcaInDep} V${yRca - hRca / 2 - 2}`,
+        sum.deployFailing > 0 ? 'errore' : 'fermo tratto',
+        sum.deployFailing || 0,
+        info('Post-merge Deploy fail → Hunter ↔ Reviewer', 'Goal is not complete until deploy is green; failure triggers RCA loop')
+      )
+    )
+
+    // Ritorno al Lead: REQUEST_CHANGES (margine sinistro) e RCA verificata/attiva (margine destro)
+    const revLeads = [...new Set((cg.prs || []).filter((p) => p.stage === 'changes_requested').map((p) => p.lead))]
+    for (const leadNome of revLeads) {
+      const lp = posLead.get(String(leadNome || '').toLowerCase())
+      if (!lp) continue
+      const railX = largo ? 10 : 6
+      const dBack = `M${xRev - wGate / 2} ${yGate} H${railX} V${lp.su - 10} H${lp.x - 16} V${lp.su - 2}`
+      archi.push(arco(dBack, 'aspetta', 1, info(`Review gate → ${lp.nome}`, 'REQUEST_CHANGES routed back to originating Lead')))
+    }
+
+    const rcaLeads = [...new Set(rcaItems.filter((x) => x.rca.state !== 'no_fix').map((x) => x.lead))]
+    for (const leadNome of rcaLeads) {
+      const lp = posLead.get(String(leadNome || '').toLowerCase())
+      if (!lp) continue
+      const railX = W - (largo ? 10 : 6)
+      const dBack = `M${xRca + wRca / 2} ${yRca} H${railX} V${lp.su - 10} H${lp.x + 16} V${lp.su - 2}`
+      const kBack = rcaAttivo ? 'vivo' : rcaVerif ? 'aspetta' : 'errore'
+      archi.push(arco(dBack, kBack, 1, info(`Hunter ↔ Reviewer → ${lp.nome}`, 'Verified root-cause fix brief sent back to originating Lead')))
+    }
+
+    const revDice = [
+      T.diagramma.reviewGate,
+      revTxt,
+      ...(cg.prs || []).slice(0, 4).map((p) => `${p.shortRepo}#${p.number} (${p.lead}): ${p.stage}${p.review?.changesRequested?.length ? ` · ${p.review.changesRequested.join(', ')}` : ''}`)
+    ]
+    const mqDice = [
+      T.diagramma.mergeQueue,
+      mqTxt,
+      ...(cg.prs || []).slice(0, 4).map((p) => `${p.shortRepo}#${p.number}: ${p.mq?.state || 'idle'}`)
+    ]
+    const depDice = [
+      T.diagramma.deploy,
+      depTxt,
+      ...(cg.deploys || []).slice(0, 4).map((d) => `${d.shortRepo} main #${d.pipelineNumber}: ${d.status}${d.failingStep ? ` (${d.failingStep})` : ''}`)
+    ]
+    const rcaDice = [
+      T.diagramma.hunterReviewer,
+      rcaTxt,
+      ...rcaItems.slice(0, 4).map((x) => `${x.chi} → ${x.lead}: ${x.rca.state}${x.rca.summary ? ` · ${tronca(x.rca.summary, 90)}` : ''}`)
+    ]
+
+    nodi.push(
+      { x: xRev, y: yGate, w: wGate, h: hGate, k: revK, forma: 'riga', ico: '·review', nome: T.diagramma.reviewGate, righe: [revTxt], dice: revDice },
+      { x: xMq, y: yGate, w: wGate, h: hGate, k: mqK, forma: 'riga', ico: '·mq', nome: T.diagramma.mergeQueue, righe: [mqTxt], dice: mqDice },
+      { x: xDep, y: yGate, w: wGate, h: hGate, k: depK, forma: 'riga', ico: '·deploy', nome: T.diagramma.deploy, righe: [depTxt], dice: depDice },
+      { x: xRca, y: yRca, w: wRca, h: hRca, k: rcaK, classe: rcaK === 'previsto' ? 'previsto' : '', forma: 'riga', ico: '·rca', nome: T.diagramma.hunterReviewer, righe: [rcaTxt], dice: rcaDice }
+    )
+    fondoY = yRca + hRca / 2 + 10
+  }
 
   // 5. Le scritte accanto ai fili restano solo dove non toccano niente: né una carta né un'altra scritta.
   // Quelle in alto («2 per te») hanno sempre il loro posto. I messaggi di oggi tra il centro e i bot stanno sui
@@ -953,7 +1128,7 @@ function disegno(f, largo, vista = {}) {
 
 
   const etichetta = T.diagramma.ariaLabel(f.diTutti ? T.diagramma.ariaLabelQueueAll : T.diagramma.ariaLabelLead(f.lead), plurale(f.bot.length, ...T.n.otherBot), plurale(tutti.length, ...T.n.worker))
-  return `<svg class="${largo ? 'largo' : 'stretto'}" viewBox="0 0 ${W} ${Y.pr + A.pr / 2 + 8}" role="group" aria-label="${e(etichetta)}">${archi.join('')}${tenute.map((l) => scritta(l.x, l.y, l.t, l.classe, l.ancora, l.extra)).join('')}${nodi.map(nodo).join('')}</svg>`
+  return `<svg class="${largo ? 'largo' : 'stretto'}" viewBox="0 0 ${W} ${fondoY}" role="group" aria-label="${e(etichetta)}">${archi.join('')}${tenute.map((l) => scritta(l.x, l.y, l.t, l.classe, l.ancora, l.extra)).join('')}${nodi.map(nodo).join('')}</svg>`
 }
 
 /** Il diagramma nei due tagli (il CSS mostra quello adatto alla larghezza) con la sua legenda. */
@@ -1385,9 +1560,37 @@ function menuServer(q) {
 }
 
 /** Dall'alto: il diagramma, poi le schede dei bot. La coda in breve sta nella scheda del bot che la tiene (se non c'è, o è di tutti, in fondo); intera, nella vista «Coda». */
+function ciGateSezione(q) {
+  const cg = q.ciGate
+  if (!cg) return ''
+  const pill = (k, t) => `<span class="cg-pill c-${k}">${e(t)}</span>`
+  const prRows = (cg.prs || []).map((p) => {
+    const k = p.stage === 'pre_merge_ci_failed' ? 'errore' : p.stage === 'changes_requested' ? 'aspetta' : p.stage === 'pre_merge_ci_running' || p.stage === 'in_merge_queue' ? 'lavoro' : p.stage === 'review_approved' ? 'finito' : 'fermo'
+    const revInfo = p.review?.changesRequested?.length
+      ? `REQUEST_CHANGES: ${p.review.changesRequested.join(', ')}`
+      : p.review?.approved?.length
+        ? `approved: ${p.review.approved.join(', ')}`
+        : `awaiting: ${(p.review?.required || []).join(', ') || 'reviewers'}`
+    const rcaHtml = p.rca
+      ? `<div class="cg-rca"><b>Hunter ↔ Reviewer (${e(p.rca.state)}):</b> ${e(tronca(p.rca.fixBrief || p.rca.summary || '', 220))}</div>`
+      : ''
+    return `<li class="cg-row"><div class="cg-top">${pill(k, p.stage.replace(/_/g, ' '))}<b class="cg-name">${e(p.shortRepo)}#${e(p.number)}</b><span class="cg-lead">→ ${e(p.lead)}</span><span class="cg-meta">${e(revInfo)} · mq: ${e(p.mq?.state || 'idle')}</span></div><div class="cg-title">${e(p.title)}</div>${rcaHtml}</li>`
+  })
+  const depRows = (cg.deploys || []).map((d) => {
+    const k = d.status === 'success' ? 'finito' : d.status === 'running' || d.status === 'pending' ? 'lavoro' : 'errore'
+    const rcaHtml = d.rca
+      ? `<div class="cg-rca"><b>Hunter ↔ Reviewer (${e(d.rca.state)}${d.rca.round ? ` r${d.rca.round}/${d.rca.maxRounds || 3}` : ''}):</b> ${e(tronca(d.rca.fixBrief || d.rca.summary || '', 240))}${d.rca.deliveredToLead ? ' · <i>sent to lead</i>' : d.rca.deliveryNote ? ` · <i>${e(tronca(d.rca.deliveryNote, 90))}</i>` : ''}</div>`
+      : ''
+    return `<li class="cg-row"><div class="cg-top">${pill(k, `deploy ${d.status}`)}<b class="cg-name">${e(d.shortRepo)} main #${e(d.pipelineNumber)}</b><span class="cg-lead">→ ${e(d.lead)}</span><span class="cg-meta">${e(d.failingStep || 'all steps green')}</span></div>${rcaHtml}</li>`
+  })
+  const rows = [...prRows, ...depRows].join('')
+  return `<section class="cg-box" aria-label="${e(T.diagramma.ciGateTitle)}"><h3>${e(T.diagramma.ciGateTitle)} <small>${e(T.diagramma.ciGateSub)}</small></h3>${rows ? `<ul class="cg-list">${rows}</ul>` : `<p class="muto">No active PRs or deploy failures in watched repos.</p>`}</section>`
+}
+
 export function panoramica(q, ora, vista = {}) {
   return `<h2>${T.who} <small>${T.panoramica.between(q.coda.diTutti ? '' : `${e(q.coda.bot)}, `)}</small></h2>
     ${diagramma(q, ora, vista)}
+    ${ciGateSezione(q)}
     ${tabelle(q, ora, vista)}
     ${!q.coda.diTutti && q.bot.some((b) => b.nome === q.coda.bot) ? '' : `<div class="coda-sola box c-quieto">${codaInBreve(q, ora)}</div>`}${menuServer(q)}`
 }

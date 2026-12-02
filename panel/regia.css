@@ -1047,3 +1047,17 @@ button.fin:hover { background: var(--pan2); }
 .nodo .ctx-n .metro { fill: none; stroke: var(--k); stroke-width: 2; stroke-linecap: square; stroke-linejoin: miter; }
 .nodo .ctx-n .pct { font: 600 8.5px var(--mono); fill: var(--k); font-variant-numeric: tabular-nums; }
 .nodo .ctx-n.vecchio { opacity: 0.55; }
+/* Closed-loop CI gate strip under Overview diagram */
+.cg-box { margin: 12px 0 14px; padding: 10px 12px; border: 1px solid var(--riga); background: var(--pan); }
+.cg-box h3 { margin: 0 0 8px; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--testo); display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.cg-box h3 small { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--tenue); font-size: 10.5px; }
+.cg-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.cg-row { padding: 7px 9px; border: 1px solid var(--riga2); background: var(--carta); display: grid; gap: 3px; }
+.cg-top { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 11px; }
+.cg-pill { padding: 1px 6px; font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; border: 1px solid var(--k, var(--riga)); color: var(--k, var(--tenue)); }
+.cg-name { color: var(--testo); }
+.cg-lead { color: var(--menta); font-weight: 600; font-size: 10.5px; }
+.cg-meta { color: var(--tenue); font-size: 10.5px; margin-left: auto; }
+.cg-title { font-size: 11px; color: var(--testo2); overflow-wrap: anywhere; }
+.cg-rca { font-size: 10.5px; color: var(--testo2); padding: 5px 7px; margin-top: 2px; border-left: 2px solid var(--ambra); background: var(--pan2); overflow-wrap: anywhere; }
+.cg-rca b { color: var(--ambra); }
