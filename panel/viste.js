@@ -587,6 +587,10 @@ export function flusso(q, ora) {
   const lead = (!q.coda.diTutti && q.bot.find((b) => b.nome === q.coda.bot)) || null
   // Senza un bot scelto al centro c'è la coda di tutti: un nodo che porta alla vista Queue.
   const snodo = q.coda.diTutti ? { nome: T.diagramma.queue, ico: '·coda', figli: [], foto: null, sua: null, emoji: null, chat: null, previsto: false, snodo: true, stato: [q.coda.aspettano ? 'aspetta' : 'fermo', q.coda.aspettano ? `${q.coda.aspettano} ${T.stato.waitingOnYou}` : `${q.coda.voci.length} ${T.stato.open}`], msg: 0, vivo: false, consegne: 0, inCorso: 0, msgWorker: 0, worker: [], fermi: 0, aspettano: q.coda.aspettano, inCoda: q.coda.voci.length } : null
+  const slugDi = (s) => {
+    const m = /\(`([a-z0-9][a-z0-9_-]*)`\)/i.exec(String(s || '').slice(0, 320))
+    return m ? m[1].toLowerCase() : ''
+  }
   const diBot = (b) => {
     const consegne = b.item.flatMap((i) => i.consegne)
     const conWorker = diOggi.filter((m) => (m.da.nome === b.nome && m.a.ruolo === 'worker') || (m.a.nome === b.nome && m.da.ruolo === 'worker'))
@@ -594,6 +598,8 @@ export function flusso(q, ora) {
     const conLead = lead && b !== lead ? tra(b.nome, lead.nome) : []
     return {
       nome: b.nome,
+      botId: b.id || '',
+      slug: slugDi(b.specialita),
       aperti: b.item.length,
       ico: chiaveIcona(b),
       foto: b.foto,
@@ -879,7 +885,10 @@ function disegno(f, largo, vista = {}) {
   const filiBot = [], carteBot = [], posLead = new Map()
   f.bot.forEach((b, i) => {
     const { r } = posto(i), x = xb[i], su = cima[r]
-    posLead.set(b.nome.toLowerCase(), { x, su, y: su + altaRiga[r] / 2, nome: b.nome })
+    const pos = { x, su, y: su + altaRiga[r] / 2, nome: b.nome }
+    posLead.set(b.nome.toLowerCase(), pos)
+    if (b.botId) posLead.set(String(b.botId).toLowerCase(), pos)
+    if (b.slug) posLead.set(String(b.slug).toLowerCase(), pos)
     // Dal centro parte un filo per ogni bot della prima riga e uno per ogni canale.
     const xa = xh + (mete.indexOf(arrivo[i]) - (mete.length - 1) / 2) * Math.min(26, (wh - 30) / Math.max(mete.length, 1))
     const chat = azApri(b.chat, 'bot:' + b.nome)
@@ -1002,18 +1011,30 @@ function disegno(f, largo, vista = {}) {
             : 'main · idle'
 
     // Parallel independent RCA jobs (prefer top-level cg.rcaJobs; fallback to prs/deploys for older snapshots)
+    const findLeadPos = (item) => {
+      if (!item) return null
+      for (const k of [item.leadUuid, item.leadId, item.lead]) {
+        if (!k) continue
+        const hit = posLead.get(String(k).toLowerCase())
+        if (hit) return hit
+      }
+      return null
+    }
+    const liveLeadName = (item) => findLeadPos(item)?.nome || item.lead || ''
     const rcaJobs =
       Array.isArray(cg.rcaJobs) && cg.rcaJobs.length
         ? cg.rcaJobs.map((j) => ({
             chiave: j.jobKey || `${j.kind || 'rca'}:${j.targetLabel}`,
             chi: j.targetLabel || `${j.shortRepo}${j.prNumber ? `#${j.prNumber}` : ` main #${j.pipelineNumber || ''}`}`,
-            lead: j.lead,
+            lead: liveLeadName(j),
+            leadId: j.leadId || '',
+            leadUuid: j.leadUuid || '',
             kind: j.kind || (j.prNumber ? 'pre_merge_ci' : 'post_merge_deploy'),
             rca: j
           }))
         : [
-            ...(cg.prs || []).filter((p) => p.rca).map((p) => ({ chiave: p.rca.jobKey || `pr:${p.shortRepo}#${p.number}`, chi: `${p.shortRepo}#${p.number}`, lead: p.lead, kind: 'pre_merge_ci', rca: p.rca })),
-            ...(cg.deploys || []).filter((d) => d.rca).map((d) => ({ chiave: d.rca.jobKey || `dep:${d.shortRepo}#${d.pipelineNumber}`, chi: `${d.shortRepo} main #${d.pipelineNumber}`, lead: d.lead, kind: 'post_merge_deploy', rca: d.rca }))
+            ...(cg.prs || []).filter((p) => p.rca).map((p) => ({ chiave: p.rca.jobKey || `pr:${p.shortRepo}#${p.number}`, chi: `${p.shortRepo}#${p.number}`, lead: liveLeadName(p), leadId: p.leadId || '', leadUuid: p.leadUuid || '', kind: 'pre_merge_ci', rca: p.rca })),
+            ...(cg.deploys || []).filter((d) => d.rca).map((d) => ({ chiave: d.rca.jobKey || `dep:${d.shortRepo}#${d.pipelineNumber}`, chi: `${d.shortRepo} main #${d.pipelineNumber}`, lead: liveLeadName(d), leadId: d.leadId || '', leadUuid: d.leadUuid || '', kind: 'post_merge_deploy', rca: d.rca }))
           ]
 
     const rcaAttivi = rcaJobs.filter((x) => isRcaActive(x.rca.state))
@@ -1127,30 +1148,40 @@ function disegno(f, largo, vista = {}) {
 
     // Ritorno al Lead: SOLO fresh REQUEST_CHANGES (mai awaiting_rereview!) sul margine sinistro,
     // e SOLO RCA attiva/verificata (mai rejected/failed/paused/no_fix/superseded!) sul margine destro.
+    // Match by live Orca UUID -> fleet slug -> display name so renaming any bot never drops rails!
     const isRcaDeliverableOrActive = (s) => isRcaActive(s) || s === 'verified'
-    const revLeads = [...new Set((cg.prs || []).filter((p) => p.stage === 'changes_requested').map((p) => p.lead))]
-    revLeads.forEach((leadNome, idx) => {
-      const lp = posLead.get(String(leadNome || '').toLowerCase())
-      if (!lp) return
-      const railX = -(largo ? 14 + idx * 7 : 8 + idx * 4)
-      const railY = lp.su - 12 - idx * 5
+    const revTargets = new Map()
+    for (const p of (cg.prs || []).filter((x) => x.stage === 'changes_requested')) {
+      const lp = findLeadPos(p)
+      if (lp && !revTargets.has(lp.nome)) revTargets.set(lp.nome, lp)
+    }
+    let revIdx = 0
+    for (const lp of revTargets.values()) {
+      const railX = -(largo ? 14 + revIdx * 7 : 8 + revIdx * 4)
+      const railY = lp.su - 12 - revIdx * 5
       const dBack = `M${xRev - wGate / 2} ${yGate} H${railX} V${railY} H${lp.x - 16} V${lp.su - 2}`
       archi.push(arco(dBack, 'aspetta', 1, info(`Review gate → ${lp.nome}`, 'Fresh REQUEST_CHANGES routed back to originating Lead')))
-    })
+      revIdx++
+    }
 
-    const rcaLeads = [...new Set(rcaJobs.filter((x) => isRcaDeliverableOrActive(x.rca.state)).map((x) => x.lead))]
-    rcaLeads.forEach((leadNome, idx) => {
-      const lp = posLead.get(String(leadNome || '').toLowerCase())
-      if (!lp) return
-      const leadJobs = rcaJobs.filter((x) => x.lead === leadNome && isRcaDeliverableOrActive(x.rca.state))
-      const railX = W + (largo ? 14 + idx * 7 : 8 + idx * 4)
-      const railY = lp.su - 12 - idx * 5
+    const rcaTargets = new Map()
+    for (const x of rcaJobs.filter((j) => isRcaDeliverableOrActive(j.rca.state))) {
+      const lp = findLeadPos(x)
+      if (!lp) continue
+      if (!rcaTargets.has(lp.nome)) rcaTargets.set(lp.nome, { lp, jobs: [] })
+      rcaTargets.get(lp.nome).jobs.push(x)
+    }
+    let rcaIdx = 0
+    for (const { lp, jobs: leadJobs } of rcaTargets.values()) {
+      const railX = W + (largo ? 14 + rcaIdx * 7 : 8 + rcaIdx * 4)
+      const railY = lp.su - 12 - rcaIdx * 5
       const dBack = `M${xRca + wRca / 2} ${yRca} H${railX} V${railY} H${lp.x + 16} V${lp.su - 2}`
       const kBack = leadJobs.some((x) => isRcaActive(x.rca.state)) ? 'vivo' : 'aspetta'
       const jobSummary = leadJobs.map((x) => `${x.chi} (${x.rca.state}${x.rca.round ? ` r${x.rca.round}/${x.rca.maxRounds || 3}` : ''})`).join(', ')
       archi.push(arco(dBack, kBack, leadJobs.length, info(`Hunter ↔ Reviewer → ${lp.nome}`, jobSummary || 'Verified root-cause fix brief sent back to originating Lead')))
-    })
-    maxRailCount = Math.max(revLeads.length, rcaLeads.length)
+      rcaIdx++
+    }
+    maxRailCount = Math.max(revTargets.size, rcaTargets.size)
 
     const revDice = [
       T.diagramma.reviewGate,
@@ -1658,6 +1689,22 @@ function menuServer(q) {
 function ciGateSezione(q, ora) {
   const cg = q.ciGate
   if (!cg) return ''
+  // Dynamically resolve renamed bot display names from live Orca bot list via UUID -> fleet slug -> name
+  const liveLeadNames = new Map()
+  for (const b of q.bot || []) {
+    if (b.id) liveLeadNames.set(String(b.id).toLowerCase(), b.nome)
+    const sm = /\(`([a-z0-9][a-z0-9_-]*)`\)/i.exec(String(b.specialita || '').slice(0, 320))
+    if (sm) liveLeadNames.set(sm[1].toLowerCase(), b.nome)
+    if (b.nome) liveLeadNames.set(String(b.nome).toLowerCase(), b.nome)
+  }
+  const leadLabel = (x) => {
+    for (const k of [x?.leadUuid, x?.leadId, x?.lead]) {
+      if (!k) continue
+      const hit = liveLeadNames.get(String(k).toLowerCase())
+      if (hit) return hit
+    }
+    return x?.lead || ''
+  }
   const staleMs = cg.updatedAt && ora ? Math.max(0, ora - Number(cg.updatedAt)) : 0
   const staleNote = staleMs > 5 * 60_000 ? ` · <span class="cg-stale">stale ${e(durata(staleMs / 1000))} ago (daemon quiet?)</span>` : ''
   const pill = (k, t) => `<span class="cg-pill c-${k}">${e(t)}</span>`
@@ -1684,7 +1731,7 @@ function ciGateSezione(q, ora) {
     const rcaHtml = p.rca
       ? `<div class="cg-rca"><b>Hunter ↔ Reviewer (${e(String(p.rca.state || 'unknown'))}${p.rca.round ? ` r${p.rca.round}/${p.rca.maxRounds || 3}` : ''}):</b> ${e(tronca(p.rca.fixBrief || p.rca.summary || '', 220))}${p.rca.deliveredToLead ? ' · <i>sent to lead</i>' : p.rca.deliveryNote ? ` · <i>${e(tronca(p.rca.deliveryNote, 90))}</i>` : ''}</div>`
       : ''
-    return `<li class="cg-row"><div class="cg-top">${pill(k, stageStr.replace(/_/g, ' '))}<b class="cg-name">${e(p.shortRepo)}#${e(p.number)}</b><span class="cg-lead">→ ${e(p.lead)}</span><span class="cg-meta">${e(revInfo)} · mq: ${e(p.mq?.state || 'idle')}</span></div><div class="cg-title">${e(p.title)}</div>${rcaHtml}</li>`
+    return `<li class="cg-row"><div class="cg-top">${pill(k, stageStr.replace(/_/g, ' '))}<b class="cg-name">${e(p.shortRepo)}#${e(p.number)}</b><span class="cg-lead">→ ${e(leadLabel(p))}</span><span class="cg-meta">${e(revInfo)} · mq: ${e(p.mq?.state || 'idle')}</span></div><div class="cg-title">${e(p.title)}</div>${rcaHtml}</li>`
   })
   const depRows = (cg.deploys || []).map((d) => {
     const depStatus = String(d?.status || 'unknown')
@@ -1692,7 +1739,7 @@ function ciGateSezione(q, ora) {
     const rcaHtml = d.rca
       ? `<div class="cg-rca"><b>Hunter ↔ Reviewer (${e(String(d.rca.state || 'unknown'))}${d.rca.round ? ` r${d.rca.round}/${d.rca.maxRounds || 3}` : ''}):</b> ${e(tronca(d.rca.fixBrief || d.rca.summary || '', 240))}${d.rca.deliveredToLead ? ' · <i>sent to lead</i>' : d.rca.deliveryNote ? ` · <i>${e(tronca(d.rca.deliveryNote, 90))}</i>` : ''}</div>`
       : ''
-    return `<li class="cg-row"><div class="cg-top">${pill(k, `deploy ${depStatus}`)}<b class="cg-name">${e(d.shortRepo)} main #${e(d.pipelineNumber)}</b><span class="cg-lead">→ ${e(d.lead)}</span><span class="cg-meta">${e(d.failingStep || (d.goalDone ? 'goal complete (all steps green)' : 'all steps green'))}</span></div>${rcaHtml}</li>`
+    return `<li class="cg-row"><div class="cg-top">${pill(k, `deploy ${depStatus}`)}<b class="cg-name">${e(d.shortRepo)} main #${e(d.pipelineNumber)}</b><span class="cg-lead">→ ${e(leadLabel(d))}</span><span class="cg-meta">${e(d.failingStep || (d.goalDone ? 'goal complete (all steps green)' : 'all steps green'))}</span></div>${rcaHtml}</li>`
   })
   const jobRows = (cg.rcaJobs || []).map((j) => {
     const stStr = String(j?.state || 'unknown')
@@ -1709,7 +1756,7 @@ function ciGateSezione(q, ora) {
         : j.deliveryNote
           ? ` · ${tronca(j.deliveryNote, 70)}`
           : ''
-    return `<li class="cg-row cg-job"><div class="cg-top">${pill(k, stBadge)}<b class="cg-name">${e(j.targetLabel)}</b>${j.commitSha ? `<span class="cg-sha">${e(j.commitSha)}</span>` : ''}<span class="cg-lead">→ ${e(j.lead)}</span><span class="cg-meta">${e(models)}${e(delivNote)}</span></div>${j.fixBrief || j.summary ? `<div class="cg-title">${e(tronca(j.fixBrief || j.summary || '', 220))}</div>` : ''}</li>`
+    return `<li class="cg-row cg-job"><div class="cg-top">${pill(k, stBadge)}<b class="cg-name">${e(j.targetLabel)}</b>${j.commitSha ? `<span class="cg-sha">${e(j.commitSha)}</span>` : ''}<span class="cg-lead">→ ${e(leadLabel(j))}</span><span class="cg-meta">${e(models)}${e(delivNote)}</span></div>${j.fixBrief || j.summary ? `<div class="cg-title">${e(tronca(j.fixBrief || j.summary || '', 220))}</div>` : ''}</li>`
   })
   const jobsSection = jobRows.length
     ? `<div class="cg-sub"><h4>Parallel Hunter ↔ Reviewer Jobs <small>${jobRows.length} independent track${jobRows.length === 1 ? '' : 's'} (per-PR &amp; per-deploy)</small></h4><ul class="cg-list">${jobRows.join('')}</ul></div>`

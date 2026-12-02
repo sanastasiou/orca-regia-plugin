@@ -400,6 +400,7 @@ export type CiGateRcaJob = CiGateRca & {
   commitSha?: string | null
   lead: string
   leadId: string
+  leadUuid?: string | null
 }
 
 export type CiGatePr = {
@@ -410,6 +411,7 @@ export type CiGatePr = {
   url: string
   lead: string
   leadId: string
+  leadUuid?: string | null
   headSha: string
   stage: string
   review: {
@@ -442,6 +444,7 @@ export type CiGateDeploy = {
   commitSha: string
   lead: string
   leadId: string
+  leadUuid?: string | null
   status: string
   goalDone?: boolean
   failingStep?: string | null

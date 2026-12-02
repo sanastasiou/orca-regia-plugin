@@ -2874,4 +2874,89 @@ test('closed-loop CI gate handles malformed stage/state, stale daemon age, non-d
   } finally {
     globalThis.fetch = origFetch
   }
+
+  // Dynamic rename resolution: bot renamed in Orca (`Inference-Lead`) matches stale `MK3-Inference-Lead` snapshot via UUID/slug!
+  const renamedCli = normaCli(
+    {
+      bots: [
+        {
+          id: 'ada99051-99c0-4454-a9fc-d2deb45eaa0a',
+          name: 'Inference-Lead',
+          agent: 'antigravity',
+          specialty: '<!-- GENERATED FROM orca-fleet/fleet.yaml --> # MK3-Inference-Lead (`mk3-inference-lead`)'
+        }
+      ],
+      perBot: { 'ada99051-99c0-4454-a9fc-d2deb45eaa0a': { item: { items: [] }, lavori: { workspaces: [] }, chat: { chats: [] } } },
+      schede: [],
+      automazioni: [],
+      posta: []
+    },
+    HOME
+  )
+  const qRenamed = componi({
+    adesso: NOW,
+    cli: { parte: renamedCli, quando: NOW, errore: null },
+    motore: { parte: null, errore: null },
+    motoreSpento: true,
+    api: { workspaces: null },
+    botInArrivo: [],
+    casa: HOME,
+    opzioni: con({}),
+    ciGate: {
+      version: 1,
+      updatedAt: NOW,
+      repos: ['s.anastasiou/forge'],
+      prs: [],
+      deploys: [
+        {
+          repo: 's.anastasiou/forge',
+          shortRepo: 'forge',
+          branch: 'main',
+          pipelineNumber: 41,
+          pipelineUrl: '',
+          commitSha: 'abc123',
+          lead: 'MK3-Inference-Lead',
+          leadId: 'mk3-inference-lead',
+          leadUuid: 'ada99051-99c0-4454-a9fc-d2deb45eaa0a',
+          status: 'failure',
+          goalDone: false,
+          rca: { state: 'verified', round: 2, maxRounds: 3, deliveredToLead: false }
+        }
+      ],
+      rcaJobs: [
+        {
+          jobKey: 'post_merge_deploy:s.anastasiou/forge:main:41',
+          kind: 'post_merge_deploy',
+          repo: 's.anastasiou/forge',
+          shortRepo: 'forge',
+          targetLabel: 'forge main #41',
+          lead: 'MK3-Inference-Lead',
+          leadId: 'mk3-inference-lead',
+          leadUuid: 'ada99051-99c0-4454-a9fc-d2deb45eaa0a',
+          state: 'verified',
+          round: 2,
+          maxRounds: 3,
+          deliveredToLead: false
+        }
+      ],
+      summary: {
+        openPrs: 0,
+        reviewPending: 0,
+        changesRequested: 0,
+        reviewApproved: 0,
+        inQueue: 0,
+        preMergeRunning: 0,
+        preMergeFailing: 0,
+        deployGreen: 0,
+        deployRunning: 0,
+        deployFailing: 1,
+        rcaActive: 0,
+        rcaVerified: 1
+      }
+    }
+  })
+  const htmlRenamed = V.panoramica(qRenamed, NOW)
+  assert.ok(htmlRenamed.includes('Hunter ↔ Reviewer → Inference-Lead'), 'return rail must resolve renamed bot via UUID/slug')
+  assert.ok(htmlRenamed.includes('→ Inference-Lead'), 'detail strip must show live renamed bot name')
+  assert.equal(htmlRenamed.includes('→ MK3-Inference-Lead'), false, 'stale static name must not appear in CI gate rails or rows')
 })
