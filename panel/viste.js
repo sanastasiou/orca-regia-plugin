@@ -757,6 +757,20 @@ function nodo({ x, y, w, h, figli = null, ora = 0, k = 'fermo', forma = 'carta',
   return `<g class="nodo c-${k}${acceso ? ' acceso' : ''}${azione ? ' clic' : ''} ${classe}"${azione}${dice.length ? info(dice) : ''}${preme}>${riquadro}${dentro}</g>${tasto}${appesi}`
 }
 
+const isRcaActive = (s) => s === 'hunter_working' || s === 'reviewer_checking'
+const isRcaTerminalSkip = (s) => s === 'no_fix' || s === 'superseded'
+const isRcaQuietWait = (s) => s === 'paused_queued' || s === 'queued_strata_busy' || s === 'stopped_no_budget'
+const isAmbiguousDelivery = (d) => d === 'ambiguous_after_crash' || d === 'ambiguous_timeout'
+/** Unified tone mapping for RCA job states across diagram box, per-job pips, and detail pills. */
+const rcaTone = (st, deliveryState = null) => {
+  if (isAmbiguousDelivery(deliveryState)) return 'errore'
+  if (isRcaActive(st)) return 'lavoro'
+  if (st === 'verified' || st === 'pending_rca') return 'aspetta'
+  if (isRcaTerminalSkip(st)) return 'finito'
+  if (isRcaQuietWait(st)) return 'fermo'
+  return 'errore'
+}
+
 function disegno(f, largo, vista = {}) {
   const id = largo ? 'l' : 's'
   const W = largo ? 900 : 340
@@ -930,6 +944,7 @@ function disegno(f, largo, vista = {}) {
   //     Pull requests -> Review gate -> Merge queue (gitea-mq) -> Deploy, e
   //     Merge queue / Deploy (se rossi) -> Hunter <-> Reviewer -> feedback al Lead d'origine.
   let fondoY = Y.pr + A.pr / 2 + 8
+  let maxRailCount = 0
   const cg = f.ciGate
   if (cg) {
     const sum = cg.summary || {}
@@ -945,16 +960,26 @@ function disegno(f, largo, vista = {}) {
     const wRca = largo ? 320 : 228
     const xRca = largo ? 592 : 170
 
-    // Stati dei tre cancelli + loop RCA
-    const revK = sum.changesRequested > 0 ? 'aspetta' : sum.reviewApproved > 0 && !sum.reviewPending ? 'finito' : 'fermo'
+    // Stati dei tre cancelli + loop RCA parallelo per-PR / per-deploy
+    const awaitingRereview = sum.awaitingRereview || 0
+    const revK =
+      sum.changesRequested > 0
+        ? 'aspetta'
+        : awaitingRereview > 0
+          ? 'lavoro'
+          : sum.reviewApproved > 0 && !sum.reviewPending
+            ? 'finito'
+            : 'fermo'
     const revTxt =
       sum.changesRequested > 0
-        ? `${sum.changesRequested} changes req`
-        : sum.reviewPending > 0
-          ? `${sum.reviewPending} awaiting review`
-          : sum.reviewApproved > 0
-            ? `${sum.reviewApproved} approved`
-            : 'idle'
+        ? `${sum.changesRequested} changes req${awaitingRereview ? ` · ${awaitingRereview} re-rev` : ''}`
+        : awaitingRereview > 0
+          ? `${awaitingRereview} awaiting re-review`
+          : sum.reviewPending > 0
+            ? `${sum.reviewPending} awaiting review`
+            : sum.reviewApproved > 0
+              ? `${sum.reviewApproved} approved`
+              : 'idle'
 
     const mqK = sum.preMergeFailing > 0 ? 'errore' : sum.preMergeRunning > 0 ? 'lavoro' : sum.inQueue > 0 ? 'aspetta' : 'fermo'
     const mqTxt =
@@ -976,21 +1001,83 @@ function disegno(f, largo, vista = {}) {
             ? `${sum.deployGreen} green`
             : 'main · idle'
 
-    const rcaItems = [
-      ...(cg.prs || []).filter((p) => p.rca).map((p) => ({ chi: `${p.shortRepo}#${p.number}`, lead: p.lead, rca: p.rca })),
-      ...(cg.deploys || []).filter((d) => d.rca).map((d) => ({ chi: `${d.shortRepo} #${d.pipelineNumber}`, lead: d.lead, rca: d.rca }))
-    ]
-    const rcaAttivo = rcaItems.find((x) => x.rca.state === 'hunter_working' || x.rca.state === 'reviewer_checking')
-    const rcaVerif = rcaItems.find((x) => x.rca.state === 'verified')
-    const rcaPend = rcaItems.find((x) => x.rca.state === 'pending_rca')
-    const rcaK = rcaAttivo ? 'lavoro' : rcaVerif ? 'aspetta' : rcaPend ? 'errore' : 'previsto'
-    const rcaTxt = rcaAttivo
-      ? `round ${rcaAttivo.rca.round || 1}/${rcaAttivo.rca.maxRounds || 3} · ${rcaAttivo.rca.state === 'hunter_working' ? 'hunter' : 'reviewer'}`
-      : rcaVerif
-        ? `${sum.rcaVerified || 1} verified → ${tronca(rcaVerif.lead, largo ? 18 : 11)}`
-        : rcaPend
-          ? `pending · ${tronca(rcaPend.chi, largo ? 20 : 12)}`
-          : 'standby (all green)'
+    // Parallel independent RCA jobs (prefer top-level cg.rcaJobs; fallback to prs/deploys for older snapshots)
+    const rcaJobs =
+      Array.isArray(cg.rcaJobs) && cg.rcaJobs.length
+        ? cg.rcaJobs.map((j) => ({
+            chiave: j.jobKey || `${j.kind || 'rca'}:${j.targetLabel}`,
+            chi: j.targetLabel || `${j.shortRepo}${j.prNumber ? `#${j.prNumber}` : ` main #${j.pipelineNumber || ''}`}`,
+            lead: j.lead,
+            kind: j.kind || (j.prNumber ? 'pre_merge_ci' : 'post_merge_deploy'),
+            rca: j
+          }))
+        : [
+            ...(cg.prs || []).filter((p) => p.rca).map((p) => ({ chiave: p.rca.jobKey || `pr:${p.shortRepo}#${p.number}`, chi: `${p.shortRepo}#${p.number}`, lead: p.lead, kind: 'pre_merge_ci', rca: p.rca })),
+            ...(cg.deploys || []).filter((d) => d.rca).map((d) => ({ chiave: d.rca.jobKey || `dep:${d.shortRepo}#${d.pipelineNumber}`, chi: `${d.shortRepo} main #${d.pipelineNumber}`, lead: d.lead, kind: 'post_merge_deploy', rca: d.rca }))
+          ]
+
+    const rcaAttivi = rcaJobs.filter((x) => isRcaActive(x.rca.state))
+    const rcaErr = rcaJobs.filter((x) => rcaTone(x.rca.state, x.rca.deliveryState) === 'errore')
+    const rcaVerif = rcaJobs.filter((x) => x.rca.state === 'verified' && !isAmbiguousDelivery(x.rca.deliveryState))
+    const rcaPend = rcaJobs.filter((x) => !isAmbiguousDelivery(x.rca.deliveryState) && (x.rca.state === 'pending_rca' || isRcaQuietWait(x.rca.state)))
+    const rcaK = rcaErr.length
+      ? 'errore'
+      : rcaAttivi.length
+        ? 'lavoro'
+        : rcaVerif.length
+          ? 'aspetta'
+          : rcaPend.length
+            ? rcaPend.some((x) => x.rca.state === 'pending_rca')
+              ? 'aspetta'
+              : 'fermo'
+            : 'previsto'
+    const rcaTxt =
+      rcaErr.length && rcaErr.some((x) => isAmbiguousDelivery(x.rca.deliveryState))
+        ? `${rcaErr.length} ambiguous delivery · check inbox`
+        : rcaAttivi.length > 1
+          ? `${rcaAttivi.length} parallel active${rcaVerif.length ? ` · ${rcaVerif.length} verified` : ''}`
+          : rcaAttivi.length === 1
+            ? `${tronca(rcaAttivi[0].chi, largo ? 16 : 10)} r${rcaAttivi[0].rca.round || 1}/${rcaAttivi[0].rca.maxRounds || 3} · ${rcaAttivi[0].rca.state === 'hunter_working' ? 'hunter' : 'reviewer'}${rcaVerif.length ? ` (+${rcaVerif.length} ok)` : ''}`
+            : rcaVerif.length > 1
+              ? `${rcaVerif.length} verified → ${[...new Set(rcaVerif.map((x) => x.lead))].length} leads`
+              : rcaVerif.length === 1
+                ? `1 verified (${tronca(rcaVerif[0].chi, largo ? 14 : 9)}) → ${tronca(rcaVerif[0].lead, largo ? 14 : 9)}`
+                : rcaErr.length
+                  ? `${rcaErr.length} error · ${tronca(rcaErr[0].chi, largo ? 16 : 10)}`
+                  : rcaPend.length
+                    ? `${rcaPend.length} ${rcaPend.every((x) => x.rca.state === 'paused_queued') ? 'paused' : 'pending'} · ${tronca(rcaPend[0].chi, largo ? 16 : 10)}`
+                    : 'standby (all green)'
+
+    // Hanging per-PR / per-deploy pips directly under Hunter <-> Reviewer so every parallel round is individually visible
+    const rcaFiglioRuolo = (x) => {
+      const r = x.rca
+      const rnd = r.round ? `r${r.round}/${r.maxRounds || 3}` : 'queued'
+      const fase = isAmbiguousDelivery(r.deliveryState)
+        ? `${r.deliveryState} (check inbox)`
+        : r.state === 'hunter_working'
+          ? `hunter (${r.hunterModel || 'local'})`
+          : r.state === 'reviewer_checking'
+            ? `reviewer (${r.reviewerModel || 'frontier'})`
+            : r.state
+      return `${rnd} · ${fase} → ${x.lead}`
+    }
+    const rcaFigli = rcaJobs.length
+      ? {
+          lista: rcaJobs.map((x) => ({
+            chiave: x.chiave,
+            nome: x.chi,
+            tipo: x.kind === 'pre_merge_ci' ? 'sub' : 'worker',
+            stato: rcaTone(x.rca.state, x.rca.deliveryState),
+            agente: rcaFiglioRuolo(x),
+            da: null,
+            apri: null
+          })),
+          usciti: [],
+          nati: [],
+          spenti: [],
+          max: largo ? 12 : 6
+        }
+      : null
 
     // Fili principali: Pull requests -> Review gate -> Merge queue -> Deploy
     archi.push(
@@ -1026,7 +1113,7 @@ function disegno(f, largo, vista = {}) {
         `M${xMq} ${yGate + hGate / 2} V${yGate + hGate / 2 + 12} H${xRcaInMq} V${yRca - hRca / 2 - 2}`,
         sum.preMergeFailing > 0 ? 'errore' : 'fermo tratto',
         sum.preMergeFailing || 0,
-        info('Merge queue CI fail → Hunter ↔ Reviewer', 'Ejected gitea-mq failure triggers read-only Hunter ↔ Frontier Reviewer loop')
+        info('Merge queue CI fail → Hunter ↔ Reviewer', 'Ejected gitea-mq failure triggers independent per-PR Hunter ↔ Frontier Reviewer loop')
       )
     )
     archi.push(
@@ -1038,54 +1125,61 @@ function disegno(f, largo, vista = {}) {
       )
     )
 
-    // Ritorno al Lead: REQUEST_CHANGES (margine sinistro) e RCA verificata/attiva (margine destro)
+    // Ritorno al Lead: SOLO fresh REQUEST_CHANGES (mai awaiting_rereview!) sul margine sinistro,
+    // e SOLO RCA attiva/verificata (mai rejected/failed/paused/no_fix/superseded!) sul margine destro.
+    const isRcaDeliverableOrActive = (s) => isRcaActive(s) || s === 'verified'
     const revLeads = [...new Set((cg.prs || []).filter((p) => p.stage === 'changes_requested').map((p) => p.lead))]
-    for (const leadNome of revLeads) {
+    revLeads.forEach((leadNome, idx) => {
       const lp = posLead.get(String(leadNome || '').toLowerCase())
-      if (!lp) continue
-      const railX = largo ? 10 : 6
-      const dBack = `M${xRev - wGate / 2} ${yGate} H${railX} V${lp.su - 10} H${lp.x - 16} V${lp.su - 2}`
-      archi.push(arco(dBack, 'aspetta', 1, info(`Review gate → ${lp.nome}`, 'REQUEST_CHANGES routed back to originating Lead')))
-    }
+      if (!lp) return
+      const railX = -(largo ? 14 + idx * 7 : 8 + idx * 4)
+      const railY = lp.su - 12 - idx * 5
+      const dBack = `M${xRev - wGate / 2} ${yGate} H${railX} V${railY} H${lp.x - 16} V${lp.su - 2}`
+      archi.push(arco(dBack, 'aspetta', 1, info(`Review gate → ${lp.nome}`, 'Fresh REQUEST_CHANGES routed back to originating Lead')))
+    })
 
-    const rcaLeads = [...new Set(rcaItems.filter((x) => x.rca.state !== 'no_fix').map((x) => x.lead))]
-    for (const leadNome of rcaLeads) {
+    const rcaLeads = [...new Set(rcaJobs.filter((x) => isRcaDeliverableOrActive(x.rca.state)).map((x) => x.lead))]
+    rcaLeads.forEach((leadNome, idx) => {
       const lp = posLead.get(String(leadNome || '').toLowerCase())
-      if (!lp) continue
-      const railX = W - (largo ? 10 : 6)
-      const dBack = `M${xRca + wRca / 2} ${yRca} H${railX} V${lp.su - 10} H${lp.x + 16} V${lp.su - 2}`
-      const kBack = rcaAttivo ? 'vivo' : rcaVerif ? 'aspetta' : 'errore'
-      archi.push(arco(dBack, kBack, 1, info(`Hunter ↔ Reviewer → ${lp.nome}`, 'Verified root-cause fix brief sent back to originating Lead')))
-    }
+      if (!lp) return
+      const leadJobs = rcaJobs.filter((x) => x.lead === leadNome && isRcaDeliverableOrActive(x.rca.state))
+      const railX = W + (largo ? 14 + idx * 7 : 8 + idx * 4)
+      const railY = lp.su - 12 - idx * 5
+      const dBack = `M${xRca + wRca / 2} ${yRca} H${railX} V${railY} H${lp.x + 16} V${lp.su - 2}`
+      const kBack = leadJobs.some((x) => isRcaActive(x.rca.state)) ? 'vivo' : 'aspetta'
+      const jobSummary = leadJobs.map((x) => `${x.chi} (${x.rca.state}${x.rca.round ? ` r${x.rca.round}/${x.rca.maxRounds || 3}` : ''})`).join(', ')
+      archi.push(arco(dBack, kBack, leadJobs.length, info(`Hunter ↔ Reviewer → ${lp.nome}`, jobSummary || 'Verified root-cause fix brief sent back to originating Lead')))
+    })
+    maxRailCount = Math.max(revLeads.length, rcaLeads.length)
 
     const revDice = [
       T.diagramma.reviewGate,
       revTxt,
-      ...(cg.prs || []).slice(0, 4).map((p) => `${p.shortRepo}#${p.number} (${p.lead}): ${p.stage}${p.review?.changesRequested?.length ? ` · ${p.review.changesRequested.join(', ')}` : ''}`)
+      ...(cg.prs || []).slice(0, 6).map((p) => `${p.shortRepo}#${p.number} (${p.lead}): ${p.stage}${p.review?.changesRequested?.length ? ` · ${p.review.changesRequested.join(', ')}` : ''}`)
     ]
     const mqDice = [
       T.diagramma.mergeQueue,
       mqTxt,
-      ...(cg.prs || []).slice(0, 4).map((p) => `${p.shortRepo}#${p.number}: ${p.mq?.state || 'idle'}`)
+      ...(cg.prs || []).slice(0, 6).map((p) => `${p.shortRepo}#${p.number}: ${p.mq?.state || 'idle'}`)
     ]
     const depDice = [
       T.diagramma.deploy,
       depTxt,
-      ...(cg.deploys || []).slice(0, 4).map((d) => `${d.shortRepo} main #${d.pipelineNumber}: ${d.status}${d.failingStep ? ` (${d.failingStep})` : ''}`)
+      ...(cg.deploys || []).slice(0, 6).map((d) => `${d.shortRepo} main #${d.pipelineNumber}: ${d.status}${d.failingStep ? ` (${d.failingStep})` : ''}`)
     ]
     const rcaDice = [
       T.diagramma.hunterReviewer,
       rcaTxt,
-      ...rcaItems.slice(0, 4).map((x) => `${x.chi} → ${x.lead}: ${x.rca.state}${x.rca.summary ? ` · ${tronca(x.rca.summary, 90)}` : ''}`)
+      ...rcaJobs.slice(0, 8).map((x) => `${x.chi} · ${rcaFiglioRuolo(x)}${x.rca.summary ? ` · ${tronca(x.rca.summary, 80)}` : ''}`)
     ]
 
     nodi.push(
       { x: xRev, y: yGate, w: wGate, h: hGate, k: revK, forma: 'riga', ico: '·review', nome: T.diagramma.reviewGate, righe: [revTxt], dice: revDice },
       { x: xMq, y: yGate, w: wGate, h: hGate, k: mqK, forma: 'riga', ico: '·mq', nome: T.diagramma.mergeQueue, righe: [mqTxt], dice: mqDice },
       { x: xDep, y: yGate, w: wGate, h: hGate, k: depK, forma: 'riga', ico: '·deploy', nome: T.diagramma.deploy, righe: [depTxt], dice: depDice },
-      { x: xRca, y: yRca, w: wRca, h: hRca, k: rcaK, classe: rcaK === 'previsto' ? 'previsto' : '', forma: 'riga', ico: '·rca', nome: T.diagramma.hunterReviewer, righe: [rcaTxt], dice: rcaDice }
+      { x: xRca, y: yRca, w: wRca, h: hRca, k: rcaK, classe: rcaK === 'previsto' ? 'previsto' : '', forma: 'riga', ico: '·rca', nome: T.diagramma.hunterReviewer, righe: [rcaTxt], figli: rcaFigli, ora: f.ora, dice: rcaDice }
     )
-    fondoY = yRca + hRca / 2 + 10
+    fondoY = yRca + hRca / 2 + (rcaFigli ? 28 : 10)
   }
 
   // 5. Le scritte accanto ai fili restano solo dove non toccano niente: né una carta né un'altra scritta.
@@ -1127,8 +1221,9 @@ function disegno(f, largo, vista = {}) {
   }
 
 
+  const padX = cg ? (largo ? Math.max(32, 18 + maxRailCount * 7) : Math.max(16, 10 + maxRailCount * 4)) : 0
   const etichetta = T.diagramma.ariaLabel(f.diTutti ? T.diagramma.ariaLabelQueueAll : T.diagramma.ariaLabelLead(f.lead), plurale(f.bot.length, ...T.n.otherBot), plurale(tutti.length, ...T.n.worker))
-  return `<svg class="${largo ? 'largo' : 'stretto'}" viewBox="0 0 ${W} ${fondoY}" role="group" aria-label="${e(etichetta)}">${archi.join('')}${tenute.map((l) => scritta(l.x, l.y, l.t, l.classe, l.ancora, l.extra)).join('')}${nodi.map(nodo).join('')}</svg>`
+  return `<svg class="${largo ? 'largo' : 'stretto'}" viewBox="${-padX} 0 ${W + padX * 2} ${fondoY}" role="group" aria-label="${e(etichetta)}">${archi.join('')}${tenute.map((l) => scritta(l.x, l.y, l.t, l.classe, l.ancora, l.extra)).join('')}${nodi.map(nodo).join('')}</svg>`
 }
 
 /** Il diagramma nei due tagli (il CSS mostra quello adatto alla larghezza) con la sua legenda. */
@@ -1560,37 +1655,73 @@ function menuServer(q) {
 }
 
 /** Dall'alto: il diagramma, poi le schede dei bot. La coda in breve sta nella scheda del bot che la tiene (se non c'è, o è di tutti, in fondo); intera, nella vista «Coda». */
-function ciGateSezione(q) {
+function ciGateSezione(q, ora) {
   const cg = q.ciGate
   if (!cg) return ''
+  const staleMs = cg.updatedAt && ora ? Math.max(0, ora - Number(cg.updatedAt)) : 0
+  const staleNote = staleMs > 5 * 60_000 ? ` · <span class="cg-stale">stale ${e(durata(staleMs / 1000))} ago (daemon quiet?)</span>` : ''
   const pill = (k, t) => `<span class="cg-pill c-${k}">${e(t)}</span>`
   const prRows = (cg.prs || []).map((p) => {
-    const k = p.stage === 'pre_merge_ci_failed' ? 'errore' : p.stage === 'changes_requested' ? 'aspetta' : p.stage === 'pre_merge_ci_running' || p.stage === 'in_merge_queue' ? 'lavoro' : p.stage === 'review_approved' ? 'finito' : 'fermo'
-    const revInfo = p.review?.changesRequested?.length
-      ? `REQUEST_CHANGES: ${p.review.changesRequested.join(', ')}`
-      : p.review?.approved?.length
-        ? `approved: ${p.review.approved.join(', ')}`
-        : `awaiting: ${(p.review?.required || []).join(', ') || 'reviewers'}`
+    const stageStr = String(p?.stage || 'unknown')
+    const k =
+      stageStr === 'pre_merge_ci_failed'
+        ? 'errore'
+        : stageStr === 'changes_requested'
+          ? 'aspetta'
+          : stageStr === 'awaiting_rereview' || stageStr === 'pre_merge_ci_running' || stageStr === 'in_merge_queue'
+            ? 'lavoro'
+            : stageStr === 'review_approved'
+              ? 'finito'
+              : 'fermo'
+    const revInfo =
+      stageStr === 'awaiting_rereview'
+        ? `fix pushed · awaiting re-review from ${(p.review?.staleChangesRequested || p.review?.changesRequested || []).join(', ')}`
+        : p.review?.freshChangesRequested?.length || p.review?.changesRequested?.length
+          ? `REQUEST_CHANGES: ${(p.review?.freshChangesRequested?.length ? p.review.freshChangesRequested : p.review.changesRequested).join(', ')}`
+          : p.review?.approved?.length
+            ? `approved: ${p.review.approved.join(', ')}`
+            : `awaiting: ${(p.review?.required || []).join(', ') || 'reviewers'}`
     const rcaHtml = p.rca
-      ? `<div class="cg-rca"><b>Hunter ↔ Reviewer (${e(p.rca.state)}):</b> ${e(tronca(p.rca.fixBrief || p.rca.summary || '', 220))}</div>`
+      ? `<div class="cg-rca"><b>Hunter ↔ Reviewer (${e(String(p.rca.state || 'unknown'))}${p.rca.round ? ` r${p.rca.round}/${p.rca.maxRounds || 3}` : ''}):</b> ${e(tronca(p.rca.fixBrief || p.rca.summary || '', 220))}${p.rca.deliveredToLead ? ' · <i>sent to lead</i>' : p.rca.deliveryNote ? ` · <i>${e(tronca(p.rca.deliveryNote, 90))}</i>` : ''}</div>`
       : ''
-    return `<li class="cg-row"><div class="cg-top">${pill(k, p.stage.replace(/_/g, ' '))}<b class="cg-name">${e(p.shortRepo)}#${e(p.number)}</b><span class="cg-lead">→ ${e(p.lead)}</span><span class="cg-meta">${e(revInfo)} · mq: ${e(p.mq?.state || 'idle')}</span></div><div class="cg-title">${e(p.title)}</div>${rcaHtml}</li>`
+    return `<li class="cg-row"><div class="cg-top">${pill(k, stageStr.replace(/_/g, ' '))}<b class="cg-name">${e(p.shortRepo)}#${e(p.number)}</b><span class="cg-lead">→ ${e(p.lead)}</span><span class="cg-meta">${e(revInfo)} · mq: ${e(p.mq?.state || 'idle')}</span></div><div class="cg-title">${e(p.title)}</div>${rcaHtml}</li>`
   })
   const depRows = (cg.deploys || []).map((d) => {
-    const k = d.status === 'success' ? 'finito' : d.status === 'running' || d.status === 'pending' ? 'lavoro' : 'errore'
+    const depStatus = String(d?.status || 'unknown')
+    const k = depStatus === 'success' ? 'finito' : depStatus === 'running' || depStatus === 'pending' ? 'lavoro' : 'errore'
     const rcaHtml = d.rca
-      ? `<div class="cg-rca"><b>Hunter ↔ Reviewer (${e(d.rca.state)}${d.rca.round ? ` r${d.rca.round}/${d.rca.maxRounds || 3}` : ''}):</b> ${e(tronca(d.rca.fixBrief || d.rca.summary || '', 240))}${d.rca.deliveredToLead ? ' · <i>sent to lead</i>' : d.rca.deliveryNote ? ` · <i>${e(tronca(d.rca.deliveryNote, 90))}</i>` : ''}</div>`
+      ? `<div class="cg-rca"><b>Hunter ↔ Reviewer (${e(String(d.rca.state || 'unknown'))}${d.rca.round ? ` r${d.rca.round}/${d.rca.maxRounds || 3}` : ''}):</b> ${e(tronca(d.rca.fixBrief || d.rca.summary || '', 240))}${d.rca.deliveredToLead ? ' · <i>sent to lead</i>' : d.rca.deliveryNote ? ` · <i>${e(tronca(d.rca.deliveryNote, 90))}</i>` : ''}</div>`
       : ''
-    return `<li class="cg-row"><div class="cg-top">${pill(k, `deploy ${d.status}`)}<b class="cg-name">${e(d.shortRepo)} main #${e(d.pipelineNumber)}</b><span class="cg-lead">→ ${e(d.lead)}</span><span class="cg-meta">${e(d.failingStep || 'all steps green')}</span></div>${rcaHtml}</li>`
+    return `<li class="cg-row"><div class="cg-top">${pill(k, `deploy ${depStatus}`)}<b class="cg-name">${e(d.shortRepo)} main #${e(d.pipelineNumber)}</b><span class="cg-lead">→ ${e(d.lead)}</span><span class="cg-meta">${e(d.failingStep || (d.goalDone ? 'goal complete (all steps green)' : 'all steps green'))}</span></div>${rcaHtml}</li>`
   })
+  const jobRows = (cg.rcaJobs || []).map((j) => {
+    const stStr = String(j?.state || 'unknown')
+    const amb = isAmbiguousDelivery(j?.deliveryState)
+    const k = rcaTone(stStr, j?.deliveryState)
+    const kindLbl = j.kind === 'pre_merge_ci' ? 'pre-merge rca' : 'deploy rca'
+    const rnd = j.round ? `r${j.round}/${j.maxRounds || 3}` : 'queued'
+    const models = j.hunterModel || j.reviewerModel ? `${j.hunterModel || 'local'} → ${j.reviewerModel || 'frontier'}` : ''
+    const stBadge = amb ? `${kindLbl} · ambiguous delivery ${rnd}` : `${kindLbl} · ${stStr.replace(/_/g, ' ')} ${rnd}`
+    const delivNote = amb
+      ? ' · ambiguous delivery — check Lead inbox'
+      : j.deliveredToLead
+        ? ' · sent to lead'
+        : j.deliveryNote
+          ? ` · ${tronca(j.deliveryNote, 70)}`
+          : ''
+    return `<li class="cg-row cg-job"><div class="cg-top">${pill(k, stBadge)}<b class="cg-name">${e(j.targetLabel)}</b>${j.commitSha ? `<span class="cg-sha">${e(j.commitSha)}</span>` : ''}<span class="cg-lead">→ ${e(j.lead)}</span><span class="cg-meta">${e(models)}${e(delivNote)}</span></div>${j.fixBrief || j.summary ? `<div class="cg-title">${e(tronca(j.fixBrief || j.summary || '', 220))}</div>` : ''}</li>`
+  })
+  const jobsSection = jobRows.length
+    ? `<div class="cg-sub"><h4>Parallel Hunter ↔ Reviewer Jobs <small>${jobRows.length} independent track${jobRows.length === 1 ? '' : 's'} (per-PR &amp; per-deploy)</small></h4><ul class="cg-list">${jobRows.join('')}</ul></div>`
+    : ''
   const rows = [...prRows, ...depRows].join('')
-  return `<section class="cg-box" aria-label="${e(T.diagramma.ciGateTitle)}"><h3>${e(T.diagramma.ciGateTitle)} <small>${e(T.diagramma.ciGateSub)}</small></h3>${rows ? `<ul class="cg-list">${rows}</ul>` : `<p class="muto">No active PRs or deploy failures in watched repos.</p>`}</section>`
+  return `<section class="cg-box" aria-label="${e(T.diagramma.ciGateTitle)}"><h3>${e(T.diagramma.ciGateTitle)} <small>${e(T.diagramma.ciGateSub)}${staleNote}</small></h3>${rows ? `<ul class="cg-list">${rows}</ul>` : `<p class="muto">No active PRs or deploy failures in watched repos.</p>`}${jobsSection}</section>`
 }
 
 export function panoramica(q, ora, vista = {}) {
   return `<h2>${T.who} <small>${T.panoramica.between(q.coda.diTutti ? '' : `${e(q.coda.bot)}, `)}</small></h2>
     ${diagramma(q, ora, vista)}
-    ${ciGateSezione(q)}
+    ${ciGateSezione(q, ora)}
     ${tabelle(q, ora, vista)}
     ${!q.coda.diTutti && q.bot.some((b) => b.nome === q.coda.bot) ? '' : `<div class="coda-sola box c-quieto">${codaInBreve(q, ora)}</div>`}${menuServer(q)}`
 }

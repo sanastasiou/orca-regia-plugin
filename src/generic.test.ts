@@ -2486,8 +2486,392 @@ test('closed-loop CI gate renders below Pull requests with Lead feedback rails a
     }
   })
   const htmlOn = V.panoramica(qOn, NOW)
-  for (const needle of ['Review gate', 'Merge queue', 'Deploy', 'Hunter ↔ Reviewer', 'Review gate → Quill-Lead', 'Hunter ↔ Reviewer → Forge-Lead', 'demo-lib#5', 'demo-app main #41', 'Pass basic auth to DELETE']) {
+  for (const needle of ['Review gate', 'Merge queue', 'Deploy', 'Hunter ↔ Reviewer', 'Review gate → Quill-Lead', 'Hunter ↔ Reviewer → Forge-Lead', 'demo-lib#5', 'demo-app main #41', 'Pass basic auth to DELETE', 'viewBox="-32 0 964 ']) {
     assert.ok(htmlOn.includes(needle), `missing ${needle}`)
   }
   assert.equal(htmlOn.includes('<script>alert(1)</script>'), false)
+})
+
+test('closed-loop CI gate shows independent parallel RCA jobs per PR/deploy and does NOT nag Lead for awaiting_rereview', async () => {
+  const V = await import('../panel/viste.js')
+  const baseCli = normaCli(
+    {
+      bots: [
+        { id: 'b-oss', name: 'Quill-Lead', agent: 'antigravity' },
+        { id: 'b-mk3', name: 'Forge-Lead', agent: 'antigravity' }
+      ],
+      perBot: { 'b-oss': { item: { items: [] }, lavori: { workspaces: [] }, chat: { chats: [] } }, 'b-mk3': { item: { items: [] }, lavori: { workspaces: [] }, chat: { chats: [] } } },
+      schede: [],
+      automazioni: [],
+      posta: []
+    },
+    HOME
+  )
+  const q = componi({
+    adesso: NOW,
+    cli: { parte: baseCli, quando: NOW, errore: null },
+    motore: { parte: null, errore: null },
+    motoreSpento: true,
+    api: { workspaces: null },
+    botInArrivo: [],
+    casa: HOME,
+    opzioni: con({}),
+    ciGate: {
+      version: 1,
+      updatedAt: NOW,
+      repos: ['o/demo-lib', 'o/demo-app'],
+      prs: [
+        {
+          repo: 'o/demo-lib',
+          shortRepo: 'demo-lib',
+          number: 5,
+          title: 'Fix already pushed',
+          url: 'https://example.invalid/o/demo-lib/pulls/5',
+          lead: 'Quill-Lead',
+          leadId: 'quill-lead',
+          headSha: 'c908f2aa',
+          stage: 'awaiting_rereview',
+          review: { passed: false, tier: 'M', required: ['gemini', 'qwen'], approved: [], changesRequested: ['bot-gemini'], freshChangesRequested: [], staleChangesRequested: ['bot-gemini'] },
+          mq: { state: 'blocked_review' },
+          rca: null
+        }
+      ],
+      deploys: [],
+      rcaJobs: [
+        {
+          jobKey: 'pre_merge_ci:o/demo-lib:pr-9:901',
+          kind: 'pre_merge_ci',
+          repo: 'o/demo-lib',
+          shortRepo: 'demo-lib',
+          targetLabel: 'demo-lib#9',
+          prNumber: 9,
+          commitSha: '1111aaaa',
+          lead: 'Quill-Lead',
+          leadId: 'quill-lead',
+          state: 'reviewer_checking',
+          round: 2,
+          maxRounds: 3,
+          hunterModel: 'qwen38-sonnet',
+          reviewerModel: 'claude-opus-5-5',
+          summary: 'Verifying bounds check'
+        },
+        {
+          jobKey: 'post_merge_deploy:o/demo-app:main:902',
+          kind: 'post_merge_deploy',
+          repo: 'o/demo-app',
+          shortRepo: 'demo-app',
+          targetLabel: 'demo-app main #41',
+          prNumber: null,
+          commitSha: '2222bbbb',
+          lead: 'Forge-Lead',
+          leadId: 'forge-lead',
+          state: 'hunter_working',
+          round: 1,
+          maxRounds: 3,
+          hunterModel: 'qwen38-sonnet',
+          reviewerModel: 'claude-opus-5-5',
+          summary: 'Inspecting deploy script'
+        }
+      ],
+      summary: {
+        openPrs: 1,
+        reviewPending: 0,
+        changesRequested: 0,
+        awaitingRereview: 1,
+        reviewApproved: 0,
+        inQueue: 0,
+        preMergeRunning: 0,
+        preMergeFailing: 1,
+        deployGreen: 0,
+        deployRunning: 0,
+        deployFailing: 1,
+        rcaActive: 2,
+        rcaVerified: 0
+      }
+    }
+  })
+  const html = V.panoramica(q, NOW)
+  // Negative control: awaiting_rereview MUST NOT draw a nag rail back to Quill-Lead from Review gate!
+  assert.equal(html.includes('Review gate → Quill-Lead'), false)
+  // Positive controls: awaiting re-review text + both parallel RCA jobs with distinct rounds & models!
+  for (const needle of [
+    '1 awaiting re-review',
+    '2 parallel active',
+    'Parallel Hunter ↔ Reviewer Jobs',
+    'demo-lib#9',
+    'r2/3',
+    'demo-app main #41',
+    'r1/3',
+    'qwen38-sonnet → claude-opus-5-5',
+    'Hunter ↔ Reviewer → Quill-Lead',
+    'Hunter ↔ Reviewer → Forge-Lead'
+  ]) {
+    assert.ok(html.includes(needle), `missing ${needle}`)
+  }
+})
+
+test('closed-loop CI gate handles malformed stage/state, stale daemon age, non-deliverable RCA states without rails, and SSH host validation', async () => {
+  const V = await import('../panel/viste.js')
+  const { leggiCiGate } = await import('./fonti.js')
+  const baseCli = normaCli(
+    {
+      bots: [{ id: 'b-oss', name: 'Quill-Lead', agent: 'antigravity' }],
+      perBot: { 'b-oss': { item: { items: [] }, lavori: { workspaces: [] }, chat: { chats: [] } } },
+      schede: [],
+      automazioni: [],
+      posta: []
+    },
+    HOME
+  )
+  // Stale updatedAt (10 min old) + rejected_max_rounds job + missing stage/state fields
+  const q = componi({
+    adesso: NOW,
+    cli: { parte: baseCli, quando: NOW, errore: null },
+    motore: { parte: null, errore: null },
+    motoreSpento: true,
+    api: { workspaces: null },
+    botInArrivo: [],
+    casa: HOME,
+    opzioni: con({}),
+    ciGate: {
+      version: 1,
+      updatedAt: NOW - 10 * 60_000,
+      repos: ['o/demo-lib'],
+      prs: [
+        {
+          repo: 'o/demo-lib',
+          shortRepo: 'demo-lib',
+          number: 7,
+          title: 'Partial PR',
+          url: '',
+          lead: 'Quill-Lead',
+          leadId: 'quill-lead',
+          headSha: 'aaa111',
+          stage: undefined as any,
+          review: { passed: false, tier: 'M', required: [], approved: [], changesRequested: [] },
+          mq: { state: 'idle' },
+          rca: null
+        }
+      ],
+      deploys: [],
+      rcaJobs: [
+        {
+          jobKey: 'pre_merge_ci:o/demo-lib:pr-7:1',
+          kind: 'pre_merge_ci',
+          repo: 'o/demo-lib',
+          shortRepo: 'demo-lib',
+          targetLabel: 'demo-lib#7',
+          lead: 'Quill-Lead',
+          leadId: 'quill-lead',
+          state: 'rejected_max_rounds',
+          round: 3,
+          maxRounds: 3
+        }
+      ],
+      summary: {
+        openPrs: 1,
+        reviewPending: 0,
+        changesRequested: 0,
+        reviewApproved: 0,
+        inQueue: 0,
+        preMergeRunning: 0,
+        preMergeFailing: 0,
+        deployGreen: 0,
+        deployRunning: 0,
+        deployFailing: 0,
+        rcaActive: 0,
+        rcaVerified: 0
+      }
+    }
+  })
+  const html = V.panoramica(q, NOW)
+  assert.ok(html.includes('cg-stale') && html.includes('daemon quiet?'), 'stale daemon age should show')
+  // Negative control: rejected_max_rounds MUST NOT draw a return rail to Quill-Lead!
+  assert.equal(html.includes('Hunter ↔ Reviewer → Quill-Lead'), false)
+
+  // SSH leading-dash host injection MUST be rejected and NOT call ssh!
+  let sshCalled = false
+  const fBad = finte({ [`${HOME}/.config/orca-fleet/ci-gate-source`]: 'ssh://-oProxyCommand=evil/tmp/state.json' })
+  fBad.dip.elenca = async (dir) => (dir === `${HOME}/.config/orca-fleet` ? ['ci-gate-source'] : [])
+  fBad.dip.lancia = async () => {
+    sshCalled = true
+    return '{}'
+  }
+  await assert.rejects(() => leggiCiGate(fBad.dip))
+  assert.equal(sshCalled, false)
+
+  // Transient SSH failure throws so worker keeps last good snapshot (instead of blanking!)
+  const fErr = finte({ [`${HOME}/.config/orca-fleet/ci-gate-source`]: 'ssh://trading-server/.local/share/orca-fleet/ci-gate-state.json' })
+  fErr.dip.elenca = async (dir) => (dir === `${HOME}/.config/orca-fleet` ? ['ci-gate-source'] : [])
+  let sshArgs: string[] = []
+  fErr.dip.lancia = async (_exe, args) => {
+    sshArgs = args
+    throw new Error('ssh timeout')
+  }
+  await assert.rejects(() => leggiCiGate(fErr.dip), /ssh timeout/)
+  assert.ok(sshArgs.includes('--'), 'ssh invocation must include -- before host')
+
+  // Consistent RCA tones across diagram pips & detail strip: paused_queued -> fermo, pending_rca -> aspetta
+  const qTones = componi({
+    adesso: NOW,
+    cli: { parte: baseCli, quando: NOW, errore: null },
+    motore: { parte: null, errore: null },
+    motoreSpento: true,
+    api: { workspaces: null },
+    botInArrivo: [],
+    casa: HOME,
+    opzioni: con({}),
+    ciGate: {
+      version: 1,
+      updatedAt: NOW,
+      repos: ['o/demo-lib'],
+      prs: [],
+      deploys: [],
+      rcaJobs: [
+        {
+          jobKey: 'post_merge_deploy:o/demo-lib:main:1',
+          kind: 'post_merge_deploy',
+          repo: 'o/demo-lib',
+          shortRepo: 'demo-lib',
+          targetLabel: 'demo-lib main #1',
+          lead: 'Quill-Lead',
+          leadId: 'quill-lead',
+          state: 'paused_queued',
+          round: 0,
+          maxRounds: 3
+        },
+        {
+          jobKey: 'pre_merge_ci:o/demo-lib:pr-2:2',
+          kind: 'pre_merge_ci',
+          repo: 'o/demo-lib',
+          shortRepo: 'demo-lib',
+          targetLabel: 'demo-lib#2',
+          lead: 'Quill-Lead',
+          leadId: 'quill-lead',
+          state: 'pending_rca',
+          round: 0,
+          maxRounds: 3
+        }
+      ],
+      summary: {
+        openPrs: 0,
+        reviewPending: 0,
+        changesRequested: 0,
+        reviewApproved: 0,
+        inQueue: 0,
+        preMergeRunning: 0,
+        preMergeFailing: 0,
+        deployGreen: 0,
+        deployRunning: 0,
+        deployFailing: 1,
+        rcaActive: 0,
+        rcaVerified: 0
+      }
+    }
+  })
+  const htmlTones = V.panoramica(qTones, NOW)
+  assert.ok(htmlTones.includes('cg-pill c-fermo">deploy rca · paused queued'), 'paused_queued pill must be muted fermo')
+  assert.ok(htmlTones.includes('cg-pill c-aspetta">pre-merge rca · pending rca'), 'pending_rca pill must be aspetta')
+  assert.ok(htmlTones.includes('figlio c-fermo'), 'paused_queued diagram pip must also be fermo')
+  assert.ok(htmlTones.includes('figlio c-aspetta'), 'pending_rca diagram pip must also be aspetta')
+
+  // Qwen R3 MINOR 1: Verify regia.css uses --c (not --k) on .cg-pill so c-* tone classes actually color pills!
+  const cssSrc = await import('node:fs/promises').then((fs) => fs.readFile(new URL('../panel/regia.css', import.meta.url), 'utf8'))
+  const pillRule = cssSrc.split('\n').find((ln) => ln.startsWith('.cg-pill ')) || ''
+  assert.ok(pillRule.includes('var(--c,'), `regia.css .cg-pill must use var(--c,...) not --k: ${pillRule}`)
+
+  // Opus R3 Minor 8: ambiguous_after_crash / ambiguous_timeout surfaces as errore with inbox warning!
+  const qAmb = componi({
+    adesso: NOW,
+    cli: { parte: baseCli, quando: NOW, errore: null },
+    motore: { parte: null, errore: null },
+    motoreSpento: true,
+    api: { workspaces: null },
+    botInArrivo: [],
+    casa: HOME,
+    opzioni: con({}),
+    ciGate: {
+      version: 1,
+      updatedAt: NOW,
+      repos: ['o/demo-lib'],
+      prs: [],
+      deploys: [],
+      rcaJobs: [
+        {
+          jobKey: 'post_merge_deploy:o/demo-lib:main:9',
+          kind: 'post_merge_deploy',
+          repo: 'o/demo-lib',
+          shortRepo: 'demo-lib',
+          targetLabel: 'demo-lib main #9',
+          lead: 'Quill-Lead',
+          leadId: 'quill-lead',
+          state: 'verified',
+          round: 1,
+          maxRounds: 3,
+          deliveredToLead: false,
+          deliveryState: 'ambiguous_timeout'
+        }
+      ],
+      summary: {
+        openPrs: 0,
+        reviewPending: 0,
+        changesRequested: 0,
+        reviewApproved: 0,
+        inQueue: 0,
+        preMergeRunning: 0,
+        preMergeFailing: 0,
+        deployGreen: 0,
+        deployRunning: 0,
+        deployFailing: 1,
+        rcaActive: 0,
+        rcaVerified: 1
+      }
+    }
+  })
+  const htmlAmb = V.panoramica(qAmb, NOW)
+  assert.ok(htmlAmb.includes('cg-pill c-errore">deploy rca · ambiguous delivery'), 'ambiguous delivery pill must be errore')
+  assert.ok(htmlAmb.includes('ambiguous delivery — check Lead inbox'), 'ambiguous delivery must prompt operator to check inbox')
+  assert.ok(htmlAmb.includes('figlio c-errore'), 'ambiguous delivery diagram pip must also be errore')
+
+  // HTTP source attaches optional Bearer token from ci-gate-token and rejects >2 MiB payloads
+  const origFetch = globalThis.fetch
+  try {
+    let seenAuth = ''
+    const sampleState = JSON.stringify({
+      version: 1,
+      updatedAt: NOW,
+      repos: [],
+      prs: [],
+      deploys: [],
+      summary: { openPrs: 0 }
+    })
+    globalThis.fetch = (async (_url: any, init: any) => {
+      seenAuth = String(init?.headers?.Authorization || '')
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => String(sampleState.length) },
+        text: async () => sampleState
+      } as any
+    }) as any
+    const fHttp = finte({
+      [`${HOME}/.config/orca-fleet/ci-gate-source`]: 'http://127.0.0.1:8085/state.json',
+      [`${HOME}/.config/orca-fleet/ci-gate-token`]: 's3cr3t-tok\n'
+    })
+    fHttp.dip.elenca = async (dir) => (dir === `${HOME}/.config/orca-fleet` ? ['ci-gate-source', 'ci-gate-token'] : [])
+    const stOk = await leggiCiGate(fHttp.dip)
+    assert.equal(stOk?.version, 1)
+    assert.equal(seenAuth, 'Bearer s3cr3t-tok')
+
+    globalThis.fetch = (async () =>
+      ({
+        ok: true,
+        status: 200,
+        headers: { get: () => String(3 * 1024 * 1024) },
+        text: async () => sampleState
+      }) as any) as any
+    await assert.rejects(() => leggiCiGate(fHttp.dip), /too large/)
+  } finally {
+    globalThis.fetch = origFetch
+  }
 })

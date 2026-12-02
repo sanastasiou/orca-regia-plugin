@@ -1054,10 +1054,15 @@ button.fin:hover { background: var(--pan2); }
 .cg-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .cg-row { padding: 7px 9px; border: 1px solid var(--riga2); background: var(--carta); display: grid; gap: 3px; }
 .cg-top { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 11px; }
-.cg-pill { padding: 1px 6px; font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; border: 1px solid var(--k, var(--riga)); color: var(--k, var(--tenue)); }
+.cg-pill { padding: 1px 6px; font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; border: 1px solid var(--c, var(--riga)); color: var(--c, var(--tenue)); }
 .cg-name { color: var(--testo); }
 .cg-lead { color: var(--menta); font-weight: 600; font-size: 10.5px; }
 .cg-meta { color: var(--tenue); font-size: 10.5px; margin-left: auto; }
 .cg-title { font-size: 11px; color: var(--testo2); overflow-wrap: anywhere; }
 .cg-rca { font-size: 10.5px; color: var(--testo2); padding: 5px 7px; margin-top: 2px; border-left: 2px solid var(--ambra); background: var(--pan2); overflow-wrap: anywhere; }
 .cg-rca b { color: var(--ambra); }
+.cg-sub { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--riga2); }
+.cg-sub h4 { margin: 0 0 6px; font-size: 10.5px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--testo2); display: flex; flex-wrap: wrap; gap: 7px; align-items: baseline; }
+.cg-sub h4 small { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--tenue); }
+.cg-sha { font-family: var(--mono); font-size: 10px; color: var(--tenue); padding: 0 4px; border: 1px solid var(--riga2); }
+.cg-stale { color: var(--ambra); font-weight: 600; }

@@ -369,6 +369,9 @@ export type Prova = {
 }
 
 export type CiGateRca = {
+  ledgerKey?: string
+  jobKey?: string
+  kind?: string
   state: string
   round?: number
   maxRounds?: number
@@ -379,10 +382,24 @@ export type CiGateRca = {
   failingStep?: string | null
   pipelineNumber?: number | null
   pipelineUrl?: string | null
+  prHeadSha?: string | null
   summary?: string | null
   fixBrief?: string | null
   deliveredToLead?: boolean
+  deliveryState?: string | null
   deliveryNote?: string | null
+}
+
+export type CiGateRcaJob = CiGateRca & {
+  jobKey: string
+  kind: 'pre_merge_ci' | 'post_merge_deploy' | string
+  repo: string
+  shortRepo: string
+  targetLabel: string
+  prNumber?: number | null
+  commitSha?: string | null
+  lead: string
+  leadId: string
 }
 
 export type CiGatePr = {
@@ -401,6 +418,8 @@ export type CiGatePr = {
     required: string[]
     approved: string[]
     changesRequested: string[]
+    freshChangesRequested?: string[]
+    staleChangesRequested?: string[]
     feedbackDelivery?: { delivered?: boolean; queued?: boolean; note?: string } | null
   }
   mq: {
@@ -424,6 +443,7 @@ export type CiGateDeploy = {
   lead: string
   leadId: string
   status: string
+  goalDone?: boolean
   failingStep?: string | null
   rca?: CiGateRca | null
 }
@@ -434,10 +454,12 @@ export type CiGateStato = {
   repos: string[]
   prs: CiGatePr[]
   deploys: CiGateDeploy[]
+  rcaJobs?: CiGateRcaJob[]
   summary: {
     openPrs: number
     reviewPending: number
     changesRequested: number
+    awaitingRereview?: number
     reviewApproved: number
     inQueue: number
     preMergeRunning: number

@@ -1038,65 +1038,97 @@ export async function leggiRegistro(dip: Dipendenze, nome: string, cartella = SA
   }
 }
 
-const SSH_CI_GATE = /^ssh:\/\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._/~-]+)$/
+// Host MUST start with an alphanumeric character (never `-` which ssh could parse as an option)
+const SSH_CI_GATE = /^ssh:\/\/([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9._/~-]+)$/
+const MAX_CI_GATE_BYTES = 2 * 1024 * 1024
 
 /**
  * Stato live del closed-loop CI gate (`ci-gate-state.json`). Facoltativo e silente dove non configurato:
  * legge `~/.config/orca-fleet/ci-gate-source` (`ssh://host/path`, `http(s)://...`, o file locale) oppure
- * il file locale `~/.local/share/orca-fleet/ci-gate-state.json`.
+ * il file locale `~/.local/share/orca-fleet/ci-gate-state.json`. Per `http(s)://` supporta un bearer token
+ * opzionale in `~/.config/orca-fleet/ci-gate-token` e limita la risposta a 2 MiB.
+ *
+ * Quando configurato, un errore transitorio (SSH timeout, JSON parziale, HTTP 5xx) lancia eccezione così
+ * il worker mantiene l'ultimo stato buono invece di svuotare il pannello per un tick (Opus Minor #10).
  */
 export async function leggiCiGate(dip: Dipendenze): Promise<import('./protocol').CiGateStato | null> {
-  const parse = (raw: string): import('./protocol').CiGateStato | null => {
-    try {
-      const d = JSON.parse(raw)
-      if (!d || d.version !== 1 || !Array.isArray(d.prs) || !Array.isArray(d.deploys) || !d.summary) return null
-      return d
-    } catch {
-      return null
+  const parse = (raw: string): import('./protocol').CiGateStato => {
+    if (Buffer.byteLength(raw, 'utf8') > MAX_CI_GATE_BYTES) throw new Error('ci-gate state exceeds 2 MiB')
+    const d = JSON.parse(raw)
+    if (!d || d.version !== 1 || !Array.isArray(d.prs) || !Array.isArray(d.deploys) || !d.summary || typeof d.summary !== 'object') {
+      throw new Error('ci-gate state malformed')
     }
+    return d
   }
 
   let source = ''
+  let httpToken = ''
   try {
     const cfgDir = `${dip.casa}/.config/orca-fleet`
-    if ((await dip.elenca(cfgDir)).includes('ci-gate-source')) {
+    const cfgEntries = await dip.elenca(cfgDir)
+    if (cfgEntries.includes('ci-gate-source')) {
       source = (await dip.leggiFile(`${cfgDir}/ci-gate-source`)).trim().split(/\r?\n/)[0].trim()
+    }
+    if (cfgEntries.includes('ci-gate-token')) {
+      httpToken = (await dip.leggiFile(`${cfgDir}/ci-gate-token`)).trim().split(/\r?\n/)[0].trim()
     }
   } catch {
     source = ''
+    httpToken = ''
   }
 
   if (source) {
     const m = SSH_CI_GATE.exec(source)
     if (m) {
-      try {
-        const out = await dip.lancia('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', m[1], `cat ${m[2]}`], 5_000)
-        return parse(out)
-      } catch {
-        return null
-      }
+      const out = await dip.lancia('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '--', m[1], `cat -- ${m[2]}`], 5_000)
+      return parse(out)
     }
     if (/^https?:\/\//i.test(source)) {
-      try {
-        const res = await fetch(source, { signal: AbortSignal.timeout(3_000) })
-        if (!res.ok) return null
-        return parse(await res.text())
-      } catch {
-        return null
+      const headers: Record<string, string> = {}
+      if (httpToken) headers.Authorization = `Bearer ${httpToken}`
+      const res = await fetch(source, { headers, signal: AbortSignal.timeout(3_000) })
+      if (!res.ok) throw new Error(`ci-gate HTTP ${res.status}`)
+      const contentLen = Number(res.headers?.get?.('content-length') || '0')
+      if (Number.isFinite(contentLen) && contentLen > MAX_CI_GATE_BYTES) throw new Error('ci-gate HTTP payload too large')
+      let text = ''
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader()
+        const chunks: Uint8Array[] = []
+        let total = 0
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (value) {
+            total += value.byteLength
+            if (total > MAX_CI_GATE_BYTES) {
+              await reader.cancel().catch(() => {})
+              throw new Error('ci-gate HTTP payload too large')
+            }
+            chunks.push(value)
+          }
+        }
+        const merged = new Uint8Array(total)
+        let off = 0
+        for (const c of chunks) {
+          merged.set(c, off)
+          off += c.byteLength
+        }
+        text = new TextDecoder().decode(merged)
+      } else {
+        text = await res.text()
       }
+      return parse(text)
     }
-    try {
-      return parse(await dip.leggiFile(espandi(source, dip.casa)))
-    } catch {
-      return null
-    }
+    return parse(await dip.leggiFile(espandi(source, dip.casa)))
   }
 
+  const dataDir = `${dip.casa}/.local/share/orca-fleet`
+  let entries: string[] = []
   try {
-    const dataDir = `${dip.casa}/.local/share/orca-fleet`
-    if (!(await dip.elenca(dataDir)).includes('ci-gate-state.json')) return null
-    return parse(await dip.leggiFile(`${dataDir}/ci-gate-state.json`))
+    entries = await dip.elenca(dataDir)
   } catch {
     return null
   }
+  if (!entries.includes('ci-gate-state.json')) return null
+  return parse(await dip.leggiFile(`${dataDir}/ci-gate-state.json`))
 }
