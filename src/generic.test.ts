@@ -2960,3 +2960,14 @@ test('closed-loop CI gate handles malformed stage/state, stale daemon age, non-d
   assert.ok(htmlRenamed.includes('→ Inference-Lead'), 'detail strip must show live renamed bot name')
   assert.equal(htmlRenamed.includes('→ MK3-Inference-Lead'), false, 'stale static name must not appear in CI gate rails or rows')
 })
+
+test('fonti derives Not updating threshold from giroMs without false alarms during normal 30s polls', async () => {
+  const V = await import('../panel/viste.js')
+  const q = { ...quadro(), quando: NOW, giroMs: 30_000 }
+  assert.equal(V.fonti(q, NOW + 38_000).includes('Not updating'), false, '38s during normal 30s poll cadence must not flash Not updating')
+  assert.equal(V.fonti(q, NOW + 85_000).includes('Not updating'), false, '85s (< 3x 30s) must not flash Not updating')
+  assert.equal(V.fonti(q, NOW + 95_000).includes('Not updating'), true, '95s (> 3x 30s) must show Not updating banner')
+  const qSlow = { ...quadro(), quando: NOW, giroMs: 60_000 }
+  assert.equal(V.fonti(qSlow, NOW + 150_000).includes('Not updating'), false, '150s (< 3x 60s) honors dynamic giroMs')
+  assert.equal(V.fonti(qSlow, NOW + 185_000).includes('Not updating'), true, '185s (> 3x 60s) triggers banner')
+})

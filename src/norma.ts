@@ -1443,6 +1443,8 @@ export type Ingressi = {
   sandbox?: { prove: Prova[] } | null
   /** Stato live del closed-loop CI gate. Null o assente: spento / non configurato. */
   ciGate?: CiGateStato | null
+  /** Intervallo tra giri CLI (ms), per calcolare dinamicamente la soglia di dato fermo nel pannello. */
+  giroMs?: number
 }
 
 export function componi(x: Ingressi): Quadro {
@@ -1574,6 +1576,7 @@ export function componi(x: Ingressi): Quadro {
   const agenti = ufficio.flatMap((p) => p.agenti)
   return {
     quando: x.adesso,
+    ...(x.giroMs ? { giroMs: x.giroMs } : {}),
     ...(completo?.quadro ?? {}),
     fermo: Boolean(x.fermo),
     ...(x.sandbox ? { sandbox: { prove: x.sandbox.prove } } : {}),

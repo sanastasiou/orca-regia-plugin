@@ -477,6 +477,8 @@ export type CiGateStato = {
 
 export type Quadro = {
   quando: number
+  /** Intervallo tra giri CLI (ms), usato dal pannello per la soglia di dato fermo senza magic number. */
+  giroMs?: number
   /** Le animazioni sono spente nelle impostazioni: il pannello si comporta come con «riduci movimento». */
   fermo: boolean
   /**
