@@ -656,6 +656,27 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
     for (const via of mem.assenti) if (!assenti.includes(via)) delete mem.muti[via]
     mem.assenti = assenti
   }
+  // Se `bot list` locale non ha incluso i bot di un server abbinato attivo (es. dopo un ricaricamento o
+  // riconnessione di Orca), chiediamo `bot list` direttamente a quel server (`--environment <via>`).
+  if (scelta && letti.size) {
+    const giaNoti = new Set(bots.map((b) => serverDi(b)?.via).filter((v): v is string => Boolean(v)))
+    const seenIds = new Set(bots.map((b) => String(b?.id ?? '')).filter(Boolean))
+    let aggiunti = false
+    for (const via of letti) {
+      if (giaNoti.has(via)) continue
+      const r = await prova('bot', undefined, false, via)
+      const nomeSrv = noti.find((s) => s.via === via)?.nome || via
+      for (const raw of r?.bots ?? []) {
+        if (!raw || typeof raw !== 'object') continue
+        const id = String(raw.id ?? '')
+        if (!id || seenIds.has(id)) continue
+        seenIds.add(id)
+        bots.push(serverDi(raw) ? raw : { ...raw, server: { name: nomeSrv, on: via } })
+        aggiunti = true
+      }
+    }
+    if (aggiunti) mem.deiServer = bots.filter((b) => b?.server)
+  }
 
   // Dove vanno i comandi di un bot: qui, il suo server se è tra quelli letti, oppure da nessuna parte (null).
   const dove = new Map<string, string | null>(
