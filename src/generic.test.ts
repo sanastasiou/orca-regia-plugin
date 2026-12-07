@@ -2971,3 +2971,44 @@ test('fonti derives Not updating threshold from giroMs without false alarms duri
   assert.equal(V.fonti(qSlow, NOW + 150_000).includes('Not updating'), false, '150s (< 3x 60s) honors dynamic giroMs')
   assert.equal(V.fonti(qSlow, NOW + 185_000).includes('Not updating'), true, '185s (> 3x 60s) triggers banner')
 })
+
+// Schema parity with `usage_ledger`'s live stateFile, written by a 524k engine: the 524288-token window must survive parsing.
+test('a stateFile on the 524288-token window: exact percentages, amber from 60%, red from 80%, stale after a minute', async () => {
+  const V = await import('../panel/viste.js')
+  const FINISTRA = 524_288
+  assert.equal(V.gettoni(FINISTRA), '524k')
+  const s = (nome: string, contesto: number) => ({ nome, stato: 'al lavoro', dettaglio: '', fermoDaSecondi: 30, modello: 'opus-5-5', sforzo: 'high', contesto, finestra: FINISTRA, cacheScadeTraSecondi: 100, tipo: 'interattiva', cartella: `~/lavoro/${nome}`, terminaleOrca: `term_${nome}`, domanda: '', tocca: [], subAgentiAttivi: [], subAgentiConclusi: 0 })
+  const statoDi = (etaMs: number) => ({ aggiornato: new Date(NOW - etaMs).toISOString(), conteggi: {}, coda: [], incroci: [], progetti: [{ nome: 'usage_ledger', schede: ['ledger'], agenti: [s('contabile', 320_000), s('revisore', 430_000)] }] })
+  // normaMotore keeps the window and rounds its percentages exactly.
+  const motore = normaMotore(statoDi(2000), [], HOME)
+  const [giallo, rosso] = motore.progetti[0].agenti
+  assert.deepEqual([giallo.finestra, giallo.contesto, giallo.contestoPct], [FINISTRA, 320000, 61])
+  assert.deepEqual([rosso.finestra, rosso.contesto, rosso.contestoPct], [FINISTRA, 430000, 82])
+  // componi: a fresh file is a live engine with no stopped banner...
+  const q = componi({ adesso: NOW, cli: { parte: null, quando: null, errore: 'no CLI' }, motore: { parte: motore, errore: null }, motoreSpento: false, api: { workspaces: null }, botInArrivo: [], casa: HOME, opzioni: NEUTRE })
+  assert.equal(q.fonti.motore.ok, true)
+  assert.equal(V.motoreFermo(q, NOW), '')
+  // ...and each agent's Context row renders its exact percentage on its 524k band.
+  const reso = (nome: string) => V.statistiche(q.progetti.flatMap((p) => p.agenti).find((a) => a.nome === nome), NOW)
+  assert.ok(reso('contabile').includes('<b class="num">61%</b> of 524k') && reso('contabile').includes('barra-v c-aspetta'), reso('contabile'))
+  assert.ok(reso('revisore').includes('<b class="num">82%</b> of 524k') && reso('revisore').includes('barra-v c-errore'), reso('revisore'))
+  // The panel's bands: amber from exactly 60%, red from exactly 80%, nothing lit below.
+  const banda = (pct: number) => V.statistiche({ contesto: Math.round((pct * FINISTRA) / 100), finestra: FINISTRA, contestoPct: pct }, NOW)
+  assert.ok(!banda(59).includes('c-aspetta') && !banda(59).includes('c-errore'), '59% stays neutral')
+  assert.ok(banda(60).includes('c-aspetta') && !banda(60).includes('c-errore'), '60% is amber, not red')
+  assert.ok(banda(79).includes('c-aspetta') && !banda(79).includes('c-errore'), '79% is still amber')
+  assert.ok(banda(80).includes('c-errore'), '80% is red')
+  // Older than a minute (MOTORE_VECCHIO_MS): the stopped banner fires and the last data stays, marked not-updated.
+  const vecchio = componi({ adesso: NOW, cli: { parte: null, quando: null, errore: 'no CLI' }, motore: { parte: normaMotore(statoDi(61_000), [], HOME), errore: null }, motoreSpento: false, api: { workspaces: null }, botInArrivo: [], casa: HOME, opzioni: NEUTRE })
+  assert.equal(vecchio.fonti.motore.ok, false)
+  assert.equal(vecchio.fonti.motore.spento, false)
+  const fascia = V.motoreFermo(vecchio, NOW)
+  assert.ok(fascia.includes('motore-fermo') && fascia.includes('State file stopped'), fascia)
+  const [gialloFermo] = vecchio.progetti.flatMap((p) => p.agenti)
+  assert.equal(gialloFermo.contestoPct, 61)
+  assert.ok(V.statistiche(gialloFermo, NOW).includes('vecchia'), 'the stale row is marked not-updated')
+  // Exactly a minute is still alive; and with no stateFile at all (motoreSpento) the banner never shows.
+  const confine = componi({ adesso: NOW, cli: { parte: null, quando: null, errore: 'no CLI' }, motore: { parte: normaMotore(statoDi(60_000), [], HOME), errore: null }, motoreSpento: false, api: { workspaces: null }, botInArrivo: [], casa: HOME, opzioni: NEUTRE })
+  assert.equal(confine.fonti.motore.ok, true)
+  assert.equal(V.motoreFermo(quadro({}, { motoreSpento: true }), NOW), '')
+})
