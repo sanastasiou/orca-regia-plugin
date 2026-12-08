@@ -530,8 +530,8 @@ export type Quadro = {
 
 declare module 'orca' {
   interface PluginRequests {
-    /** L'ultimo quadro; il primo giro parte se non ce n'è ancora uno. */
-    'regia.quadro': { output: Quadro }
+    /** L'ultimo quadro; il primo giro parte se non ce n'è ancora uno. Con `passivo` la lettura non segna il pannello come visto (non lo risveglia dal riposo). */
+    'regia.quadro': { input?: { passivo?: boolean }; output: Quadro }
     /** Rilegge adesso tutte le fonti (senza sovrapporsi a un giro in corso). */
     'regia.aggiorna': { output: Quadro }
     /** Porta Orca su una scheda o su un terminale. Non scrive niente. */
@@ -543,6 +543,8 @@ declare module 'orca' {
      * dal pannello. `manca`: non è ancora stato scritto (la prova gira) o non c'è; `sconosciuta`: quell'id non è nel quadro.
      */
     'regia.registro': { input: { prova: string }; output: { stato: 'pronto' | 'manca' | 'sconosciuta'; nome: string; testo: string } }
+    /** Il pannello dice se è davvero visibile: nascosto, il worker parte a riposo subito; la risposta non serve a nessuno. */
+    'regia.visibile': { input: { visibile: boolean }; output: { ok: true } }
   }
   interface PluginPanelEvents {
     /** Il quadro è cambiato: il pannello lo richiede con regia.quadro. */

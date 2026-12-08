@@ -253,10 +253,10 @@ function posa() {
   if (mosse.nati.size || mosse.spenti.size || mosse.usciti.length || mosse.entrati.size || mosse.partiti.length || mosse.passati.size) timerMosse = setTimeout(posa, 300)
 }
 
-async function carica(nome = 'regia.quadro') {
+async function carica(nome = 'regia.quadro', parametri = undefined) {
   try {
     const prima = quadro
-    quadro = await api.plugin.request(nome)
+    quadro = parametri !== undefined ? await api.plugin.request(nome, parametri) : await api.plugin.request(nome)
     animazioni(quadro)
     muovi(prima, quadro)
     scelte.esiti = esitiVivi(scelte.esiti, quadro)
@@ -619,9 +619,38 @@ document.addEventListener('focusin', (evento) => {
 document.addEventListener('focusout', nascondiFumetto)
 addEventListener('scroll', nascondiFumetto, { passive: true })
 
-api.plugin.on('regia.cambiato', () => void carica())
+const INATTIVO_MS = 120_000
+let ultimaAttivita = Date.now()
+let pendente = false
+let timerDisegna = null
+let timerOrologio = null
+let timerGiro = null
+const segnaAttivo = () => { ultimaAttivita = Date.now() }
+for (const ev of ['pointerdown', 'keydown', 'wheel', 'click']) document.addEventListener(ev, segnaAttivo, { passive: true })
+addEventListener('focus', segnaAttivo, { passive: true })
+
+api.plugin.on('regia.cambiato', () => {
+  if (document.hidden) { pendente = true; return }
+  const passivo = Date.now() - ultimaAttivita > INATTIVO_MS
+  void carica('regia.quadro', passivo ? { passivo: true } : undefined)
+})
+
 // «da 4 min», «tra 15 h»: si aggiornano da soli, senza nuove letture.
-setInterval(disegna, 30_000)
+function fermaTimer() {
+  clearInterval(timerDisegna); timerDisegna = null
+  clearInterval(timerOrologio); timerOrologio = null
+  clearInterval(timerGiro); timerGiro = null
+}
+function avviaTimer() {
+  if (document.hidden) return
+  timerDisegna ??= setInterval(disegna, 30_000)
+  timerOrologio ??= setInterval(orologio, 1000)
+  timerGiro ??= setInterval(() => {
+    if (fermo || document.hidden || !(quadro?.conteggi?.lavoro > 0)) return
+    const g = GIRO[++tic % 4]
+    for (const el of document.querySelectorAll('.gira')) el.textContent = g
+  }, 140)
+}
 
 // Come nella prova 2: l'orologio in fondo, e il segno di chi lavora che gira (/ - \ |).
 // Con prefers-reduced-motion il segno resta fermo.
@@ -642,16 +671,23 @@ const orologio = () => {
   if (scaduta) disegna()
 }
 orologio()
-setInterval(orologio, 1000)
 const GIRO = ['/', '-', '\\', '|']
 let tic = 0
-{
-  setInterval(() => {
-    if (fermo) return
-    const g = GIRO[++tic % 4]
-    for (const el of document.querySelectorAll('.gira')) el.textContent = g
-  }, 140)
+
+function aggiornaVisibilita() {
+  if (document.hidden) {
+    fermaTimer()
+    void api.plugin.request('regia.visibile', { visibile: false }).catch(() => {})
+  } else {
+    ultimaAttivita = Date.now()
+    avviaTimer()
+    orologio()
+    void api.plugin.request('regia.visibile', { visibile: true }).catch(() => {})
+    if (pendente) { pendente = false; void carica('regia.quadro') }
+  }
 }
+document.addEventListener('visibilitychange', aggiornaVisibilita)
+addEventListener('pagehide', () => void api.plugin.request('regia.visibile', { visibile: false }).catch(() => {}))
 
 // Le corsie richiuse l'ultima volta.
 try {
@@ -662,4 +698,6 @@ try {
 }
 
 // Il pannello si apre sempre sulla Panoramica: il diagramma dei flussi è la prima cosa che si vede.
-await carica()
+aggiornaVisibilita()
+if (!document.hidden) await carica('regia.quadro')
+else pendente = true

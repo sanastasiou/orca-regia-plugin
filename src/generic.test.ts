@@ -838,7 +838,7 @@ test('worker, nothing configured: a full picture, no state file looked for, read
   // The optional state file is off: not an error, and nothing outside the bot homes is read or watched.
   assert.deepEqual([q.fonti.motore.spento, q.fonti.motore.ok, q.fonti.motore.errore], [true, false, null])
   assert.ok(f.letti.every((p) => /\/\.orca\/bots\/[a-z]+\/bot\.json$/.test(p)), f.letti.join())
-  assert.ok(f.guardati.every((c) => c.startsWith(HOME + '/.orca/bots')), f.guardati.join())
+  assert.ok(f.guardati.every((c) => c.startsWith(HOME + '/.orca/bots') || c === HOME + '/.config/orca'), f.guardati.join())
   // Only the fixed list of read commands, each with --json, and a bot only by its id.
   const ammessi = Object.values(COMANDI).map((c) => c.filter((a) => a !== '{bot}').join(' '))
   for (const argomenti of f.lanci) {
@@ -907,7 +907,7 @@ test('worker: the pause runs from the end of a slow round, and an Orca event add
   const lancia = f.dip.lancia
   // Every command takes a second: a round takes far longer than the four-second pause.
   f.dip.lancia = async (eseguibile, argomenti, scadenza) => {
-    ora += 1000
+    ora += 2000
     return lancia(eseguibile, argomenti, scadenza)
   }
   // The settings can be held back: the moment when a round has started and has not read anything yet.

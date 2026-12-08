@@ -461,18 +461,38 @@ export type MemoriaCli = {
   deiServer: any[]
   /** I server (per come li si chiede) lasciati fuori da `bot list` all'ultimo giro: quando tornano si richiedono subito. */
   assenti: string[]
+  /** I server abbinati a cui un `bot list` diretto ha risposto senza bot, e quando (`adesso` di quel giro): per `RIPROVA_SERVER_VUOTO_MS` non si ritoccano. */
+  serverVuoti: Record<string, number>
+  /** Se un server abbinato ha mostrato bot, agenti o worker nell'ultimo giro: registro che accompagna `serverVuoti`. */
+  serverAttivi: Record<string, boolean>
+  /** Quando un `bot list` vero è partito per l'ultima volta in un giro: i giri guidati dagli eventi usano la lista a memoria. */
+  ultimoBotList?: number
+  /** Quando è passata l'ultima riconciliazione intera: finché non è trascorsa `conciliaMs`, un giro che guarda i database lascia a memoria ciò che dicono intatto. */
+  ultimoRiconcilia?: number
 }
-export const memoriaCli = (): MemoriaCli => ({ buono: null, grezza: null, turno: 0, ultima: null, lista: null, sonda: null, lenti: {}, posti: {}, muti: {}, noti: [], deiServer: [], assenti: [] })
+export const memoriaCli = (): MemoriaCli => ({ buono: null, grezza: null, turno: 0, ultima: null, lista: null, sonda: null, lenti: {}, posti: {}, muti: {}, noti: [], deiServer: [], assenti: [], serverVuoti: {}, serverAttivi: {} })
+
+/** Che cosa è cambiato in locale (`fs.watch` dei database di Orca e delle case dei bot): un giro guidato dagli eventi legge solo lo sporco. */
+export type SporcoLocale = { bot: boolean; item: boolean; lavori: boolean; orch: boolean; schede: boolean }
 
 /** Un errore della CLI che parla della strada verso un server, non del comando. */
 const IRRAGGIUNGIBILE = /unreachable|unavailable|not reachable|time[d ]?[ -]?out|offline|disconnected|connect|socket|ECONN|EHOST|ENET/i
+
+/** Gli stati grezzi che Orca dà ai suoi agenti quando lassù qualcosa succede (al lavoro o in attesa). */
+const STATI_VIVI = /^(working|blocked|waiting|permission)$/i
 
 /** Più passi insieme, al massimo `n` per volta; con `n` 1 è uno dopo l'altro. */
 async function aGruppi(passi: (() => Promise<void>)[], n: number): Promise<void> {
   for (let i = 0; i < passi.length; i += n) await Promise.all(passi.slice(i, i + n).map((p) => p()))
 }
-/** Quanti comandi insieme verso i server: ognuno passa per la rete e costa più di un secondo, sei insieme poco più di due. */
-export const INSIEME_COI_SERVER = 6
+/**
+ * Quanti comandi della CLI insieme, server e questo computer mescolati. Ognuno è un processo Electron/Node
+ * della `Orca Agents`: sei insieme (più uno locale) facevano punte oltre il 700% di CPU su skymac; due non
+ * si vedono, e a riposo il worker ne passa uno.
+ */
+export const INSIEME_COI_SERVER = 2
+/** Per quanto un server abbinato che ha risposto «nessun bot» e non ha nulla in corso non viene ritoccato: ogni giro lo richiedeva per niente. */
+export const RIPROVA_SERVER_VUOTO_MS = 300_000
 /** I server che `bot list` non è riuscito a leggere in tempo (`unreachable`): ne lascia fuori i bot, e li nomina. */
 const lasciatiFuori = (risposta: any): string[] => (Array.isArray(risposta?.unreachable) ? risposta.unreachable.map((u: any) => String(u?.name ?? '')).filter(Boolean) : [])
 
@@ -498,11 +518,17 @@ export const MASSIMO_SERVER = 8
  * posta, worker e automazioni si leggono da questo computer e da ogni server letto, e si mettono insieme. I
  * server sono quelli che la CLI stessa nomina (serverNoti). Un server che non risponde salta il resto del giro
  * e per un minuto non viene richiesto; quello che aveva resta, i suoi bot compresi anche quando `bot list` li
- * lascia fuori (`unreachable`), e appena `bot list` li ridà il minuto finisce lì. Un comando a un server passa per la rete e costa più di un secondo:
- * quelli per i server partono a sei per volta, accanto a quelli per questo computer che restano uno dopo
- * l'altro, così un giro resta di pochi secondi.
+ * lascia fuori (`unreachable`), e appena `bot list` li ridà il minuto finisce lì. Tutti i comandi, di questo
+ * computer e dei server, partono insieme al massimo `INSIEME_COI_SERVER` per volta (`concorrenza`: 1 a riposo),
+ * così mai più sette `Orca Agents` nello stesso momento.
+ *
+ * Con `osservaDb` (il worker tiene d'occhio i database locali di Orca) il giro periodico è una rete di
+ * sicurezza, non la fonte dei dati: finché non è passata `conciliaMs` dall'ultima riconciliazione non si
+ * rilegge niente di ciò che i database dicono intatto (lista bot, item, lavori, orchestrazione), e si chiede
+ * solo lo `sporco`. Con `soloLocale` (il risveglio arriva diretto da un database) non si toccano nemmeno i
+ * server abbinati: si leggono qui solo gli ambiti sporchi e il resto resta a memoria.
  */
-export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: MemoriaCli, opzioni: { tutto?: boolean; prioritario?: string; tuttiGliItem?: boolean; quanti?: number; scadenzaBotMs?: number; server?: string | null } = {}): Promise<CliGrezza> {
+export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: MemoriaCli, opzioni: { tutto?: boolean; prioritario?: string; tuttiGliItem?: boolean; quanti?: number; scadenzaBotMs?: number; server?: string | null; osservaDb?: boolean; sporco?: Partial<SporcoLocale>; soloLocale?: boolean; concorrenza?: number; conciliaMs?: number } = {}): Promise<CliGrezza> {
   const tutti = eseguibiliCli(percorsoOrca, dip.casa, dip.posto)
   // Il primo comando sceglie l'eseguibile buono: gli altri non riprovano quelli che mancano.
   const eseguibili = mem.buono && tutti.includes(mem.buono) ? [mem.buono, ...tutti.filter((e) => e !== mem.buono)] : tutti
@@ -511,9 +537,25 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
   let buono = ''
   const scadenza = opzioni.scadenzaBotMs ?? SCADENZA_PREDEFINITA_MS
   const adesso = dip.adesso()
+  const spo = opzioni.sporco ?? {}
+  const concilia = opzioni.conciliaMs ?? 300_000
+  const prima = mem.grezza
+  // Giro guidato dagli eventi (risveglio diretto dai database locali di Orca): i server abbinati non si toccano e qui si legge solo lo sporco.
+  const solo = Boolean(opzioni.soloLocale) && !opzioni.tutto && Boolean(prima)
+  // Giro periodico con gli sguardi sui database accesi, lontano dalla riconciliazione: quello che i database dicono intatto resta a memoria.
+  const pausaRiconcilio = !solo && !opzioni.tutto && Boolean(prima) && opzioni.osservaDb === true && adesso - (mem.ultimoRiconcilia ?? 0) < concilia
+  const risparmioLocale = solo || pausaRiconcilio
+  const salta = (campo: keyof SporcoLocale): boolean => risparmioLocale && spo[campo] !== true
+  if ((opzioni.osservaDb || opzioni.tutto || !prima) && !solo && !pausaRiconcilio) mem.ultimoRiconcilia = adesso
   let parziale: CliGrezza['parziale'] | undefined
   let fuori: string[] = []
-  if (mem.ultima?.nuova && !opzioni.tutto) {
+  if (solo && !spo.bot && mem.ultima && mem.buono && eseguibili.includes(mem.buono)) {
+    // Risveglio da un database, nulla dice che i bot siano cambiati: lista ed eseguibile buono sono a memoria, e nessun `bot list` si paga qui.
+    bots = mem.ultima.bots
+    fuori = mem.ultima.fuori
+    buono = mem.buono
+    errore = null
+  } else if (mem.ultima?.nuova && !opzioni.tutto) {
     // La richiesta in sottofondo ha avuto risposta: la lista intera, senza avviso e senza chiedere un'altra volta.
     bots = mem.ultima.bots
     fuori = mem.ultima.fuori
@@ -530,6 +572,12 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
       errore = null
       parziale = { secondi: mem.lista.secondi, da: mem.ultima.quando }
     } else errore = mem.lista.errore
+  } else if (pausaRiconcilio && !spo.bot && mem.ultima && adesso - mem.ultima.quando < concilia && mem.buono && eseguibili.includes(mem.buono) && !mem.assenti.length && !Object.keys(mem.muti).length) {
+    // Con gli sguardi accesi e nessuna casa di bot cambiata, la lista dei bot non si rilegge a ogni giro periodico.
+    bots = mem.ultima.bots
+    fuori = mem.ultima.fuori
+    buono = mem.buono
+    errore = null
   } else {
     // Il primo giro e «refresh» (`tutto`) chiedono sempre `bot list`, anche se è appena stato fermato.
     if (mem.ultima) mem.ultima.nuova = false
@@ -555,6 +603,7 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
     if (!errore) {
       mem.ultima = { bots, quando: adesso, nuova: false, fuori }
       mem.lista = null
+      mem.ultimoBotList = adesso
     } else if (fermato) {
       mem.lista = { quando: adesso, secondi: Math.round(scadenza / 1000), eseguibile: fermato, errore }
       if (mem.ultima) {
@@ -631,8 +680,20 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
       return null
     }
   }
-  const prima = mem.grezza
   const tutto = Boolean(opzioni.tutto) || !prima
+
+  // Stato grezzo che dice «lassù succede qualcosa»: un agente al lavoro o che aspetta.
+  const vivoNel = (via: string): boolean => {
+    const p = mem.posti[via]
+    if (!p) return false
+    if (p.operai.length) return true
+    return p.schede.some((w: any) => (Array.isArray(w?.agents) ? w.agents : []).some((a: any) => STATI_VIVI.test(String(a?.state ?? ''))))
+  }
+  // Server abbinato che risponde «nessun bot» da meno di cinque minuti e ha un posto a memoria silenzioso: non gli si chiede altro.
+  const serverTranquillo = (via: string): boolean =>
+    !solo && !opzioni.tutto && via !== QUI && mem.serverVuoti[via] !== undefined && adesso - mem.serverVuoti[via] < RIPROVA_SERVER_VUOTO_MS && !vivoNel(via)
+  // Chi si può toccare in questo giro: in un risveglio da eventi nessun server abbinato, e mai i server tranquillo.
+  const domandabile = (l: string): boolean => !solo && !serverTranquillo(l)
 
   // Quello che ogni posto dà di suo. Una scheda di un server porta il suo nome: serve ad aprire quella giusta
   // quando due computer hanno lo stesso percorso, e a non dare a un bot le schede di un altro computer.
@@ -645,8 +706,9 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
     return r
   }
   // Con i server accesi le schede di questo computer si leggono per prime: la loro risposta dice quali server ha
-  // lasciato fuori. Spenti, restano al loro posto, e nessun comando va a un server.
-  let qui: any = scelta ? await diPosto(QUI, 'schede') : null
+  // lasciato fuori. Spenti, restano al loro posto, e nessun comando va a un server. In un risveglio da eventi
+  // `worktree ps` di qui sta tra i passi sporchi, e le schede dei server restano quelle a memoria.
+  let qui: any = scelta && !solo ? await diPosto(QUI, 'schede') : null
   let noti = scelta ? serverNoti(bots, qui, mem.noti) : []
   const letti = new Set(noti.map((s) => s.via).filter((via) => serverLetto(scelta, via)).slice(0, MASSIMO_SERVER))
   const luoghi = [QUI, ...letti]
@@ -658,13 +720,19 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
   }
   // Se `bot list` locale non ha incluso i bot di un server abbinato attivo (es. dopo un ricaricamento o
   // riconnessione di Orca), chiediamo `bot list` direttamente a quel server (`--environment <via>`).
-  if (scelta && letti.size) {
+  if (scelta && !solo && letti.size) {
     const giaNoti = new Set(bots.map((b) => serverDi(b)?.via).filter((v): v is string => Boolean(v)))
     const seenIds = new Set(bots.map((b) => String(b?.id ?? '')).filter(Boolean))
     let aggiunti = false
     for (const via of letti) {
       if (giaNoti.has(via)) continue
+      // Un server che ha risposto «nessun bot» da meno di cinque minuti non viene ritoccato: senza bot non c'è nulla da ritrovare.
+      if (!opzioni.tutto && mem.serverVuoti[via] !== undefined && adesso - mem.serverVuoti[via] < RIPROVA_SERVER_VUOTO_MS) continue
       const r = await prova('bot', undefined, false, via)
+      // Risposta vuota: il server entra tra i tranquillo; se ha bot il ricordo si cancella e al giro dopo si ritorna a leggerlo.
+      // `null` (server irraggiungibile) non lo rende tranquillo: resta tra i muti, che è un ricordo con scadenza diversa.
+      if (r && !(r.bots?.length)) mem.serverVuoti[via] = adesso
+      else if (r?.bots?.length) delete mem.serverVuoti[via]
       const nomeSrv = noti.find((s) => s.via === via)?.nome || via
       for (const raw of r?.bots ?? []) {
         if (!raw || typeof raw !== 'object') continue
@@ -690,6 +758,8 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
   const ids = bots.map((b) => String(b?.id ?? '')).filter((id) => ID_BOT.test(id) && dove.get(id) !== null)
   const perBot: CliGrezza['perBot'] = {}
   for (const id of ids) if (prima?.perBot[id]) perBot[id] = { ...prima.perBot[id] }
+  // Risveglio da eventi: ai bot remoti non si chiede niente; l'ultima lettura resta nel quadro.
+  if (solo && prima) for (const [id, v] of Object.entries(prima.perBot)) if (!perBot[id]) perBot[id] = { ...v }
   const prioritario = opzioni.prioritario && ids.includes(opzioni.prioritario) ? opzioni.prioritario : ''
   // Quando la coda è di tutti i bot (`tuttiGliItem`), gli item di ognuno sono la coda: si leggono a ogni giro.
   const inCoda = (id: string): boolean => (opzioni.tuttiGliItem ? true : id === prioritario)
@@ -713,16 +783,38 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
   }
   const passo = (posto: string, cosa: keyof DiPosto): Passo => ({ posto, fai: async () => void (await diPosto(posto, cosa)) })
   const nuovi = ids.filter((id) => !perBot[id])
-  // Sempre: la coda, gli stati, i flussi. Un bot nuovo si legge subito tutto.
-  const subito: Passo[] = [...ids.filter((id) => inCoda(id) && !nuovi.includes(id)).map((id) => diBot(id, 'item')), ...nuovi.flatMap((id) => [diBot(id, 'item'), diBot(id, 'lavori'), diBot(id, 'chat')])]
-  const resto: Passo[] = [...ids.filter((id) => !nuovi.includes(id)).flatMap((id) => [...(inCoda(id) ? [] : [diBot(id, 'item')]), diBot(id, 'lavori'), diBot(id, 'chat')]), ...luoghi.map((l) => passo(l, 'automazioni'))]
-  const quanti = tutto ? resto.length : Math.min(resto.length, Math.max(1, Math.floor(opzioni.quanti ?? 1)))
-  const aTurno = Array.from({ length: quanti }, (_, i) => resto[(mem.turno + i) % resto.length])
-  mem.turno = tutto ? 0 : (mem.turno + quanti) % Math.max(1, resto.length)
-  const schede: Passo[] = scelta ? [...letti].map((l) => passo(l, 'schede')) : [{ posto: QUI, fai: async () => void (qui = await diPosto(QUI, 'schede')) }]
-  const passi = [...subito, ...aTurno, ...schede, ...luoghi.map((l) => passo(l, 'posta')), ...luoghi.map((l) => passo(l, 'operai'))]
-  const per = (remoti: boolean) => passi.filter((p) => Boolean(p.posto) === remoti).map((p) => p.fai)
-  await Promise.all([aGruppi(per(false), 1), aGruppi(per(true), INSIEME_COI_SERVER)])
+  const nonNuovi = (id: string): boolean => !nuovi.includes(id)
+  // I bot di questo computer: in un risveglio da eventi si legge solo tra questi.
+  const eLocale = (id: string): boolean => (dove.get(id) ?? QUI) === QUI
+  const locali = ids.filter(eLocale)
+  let passi: Passo[]
+  if (solo) {
+    // Risveglio da eventi: qui, e solo l'ambito che è cambiato. Un bot senza dati a memoria si completa comunque.
+    passi = [
+      ...nuovi.flatMap((id) => [diBot(id, 'item'), diBot(id, 'lavori')]),
+      ...(spo.item ? locali.filter(nonNuovi).map((id) => diBot(id, 'item')) : []),
+      ...(spo.lavori ? locali.filter(nonNuovi).map((id) => diBot(id, 'lavori')) : []),
+      ...(spo.orch ? [passo(QUI, 'posta'), passo(QUI, 'operai')] : []),
+      ...(spo.schede ? [passo(QUI, 'schede')] : [])
+    ]
+    // La coda a memoria vale ancora (il database non è cambiato da quando l'ha letta): il bot conta come letto.
+    if (!spo.item) for (const id of locali) if (nonNuovi(id) && perBot[id]?.item) conItem.push(id)
+  } else {
+    // Sempre: la coda, gli stati, i flussi. Un bot nuovo si legge subito tutto. Nello stato di riposo la coda e i lavori si saltano se il database dice intatto,
+    // ma solo per i bot di questo computer: il database di un bot remoto sta sul suo server, e qui non dice niente.
+    const subito: Passo[] = [...ids.filter((id) => inCoda(id) && nonNuovi(id) && !(eLocale(id) && salta('item'))).map((id) => diBot(id, 'item')), ...nuovi.flatMap((id) => [diBot(id, 'item'), diBot(id, 'lavori'), diBot(id, 'chat')])]
+    const resto: Passo[] = [...ids.filter(nonNuovi).flatMap((id) => [...(inCoda(id) || (eLocale(id) && salta('item')) ? [] : [diBot(id, 'item')]), ...(!(eLocale(id) && salta('lavori')) ? [diBot(id, 'lavori')] : []), diBot(id, 'chat')]), ...luoghi.filter(domandabile).map((l) => passo(l, 'automazioni'))]
+    const quanti = tutto ? resto.length : Math.min(resto.length, Math.max(1, Math.floor(opzioni.quanti ?? 1)))
+    const aTurno = Array.from({ length: quanti }, (_, i) => resto[(mem.turno + i) % resto.length])
+    mem.turno = tutto ? 0 : (mem.turno + quanti) % Math.max(1, resto.length)
+    const schede: Passo[] = scelta ? [...letti].filter(domandabile).map((l) => passo(l, 'schede')) : [{ posto: QUI, fai: async () => void (qui = await diPosto(QUI, 'schede')) }]
+    const orchDomandabile = (l: string): boolean => domandabile(l) && (l !== QUI || !salta('orch'))
+    passi = [...subito, ...aTurno, ...schede, ...luoghi.filter(orchDomandabile).map((l) => passo(l, 'posta')), ...luoghi.filter(orchDomandabile).map((l) => passo(l, 'operai'))]
+    // Riposo con gli sguardi accesi: la coda locale è data ferma ma letta da poco; per la retention delle scelte conta come letto.
+    if (salta('item')) for (const id of locali) if (nonNuovi(id) && perBot[id]?.item) conItem.push(id)
+  }
+  // Un solo elenco, un massimo di due comandi insieme (uno a riposo): mai più la fork-bomb di sette `Orca Agents` in parallelo.
+  await aGruppi(passi.map((p) => p.fai), Math.max(1, Math.min(INSIEME_COI_SERVER, opzioni.concorrenza ?? INSIEME_COI_SERVER)))
   if (!scelta) noti = serverNoti(bots, qui, mem.noti)
   // Un server che ha risposto a tutto quello che gli è stato chiesto in questo giro non è più muto.
   for (const via of risposto) if (!muti.has(via)) delete mem.muti[via]
@@ -752,6 +844,8 @@ export async function leggiCliAGiri(dip: Dipendenze, percorsoOrca: string, mem: 
     ...(parziale ? { parziale } : {})
   }
   mem.posti = Object.fromEntries(luoghi.map((l) => [l, tieni(l)]))
+  // Registro dei server abbinati: se questo giro hanno mostrato bot, agenti o worker. Con `serverVuoti` decide i salti.
+  for (const via of new Set([...luoghi.filter((l) => l !== QUI), ...Object.keys(mem.serverVuoti)])) mem.serverAttivi[via] = vivoNel(via) || bots.some((b: any) => serverDi(b)?.via === via)
   mem.noti = noti
   mem.grezza = grezza
   return grezza
@@ -903,9 +997,19 @@ export async function leggiFoto(dip: Dipendenze, cartella = CASE_BOT, prima: Fot
  * o `~/.config`. Se la cartella non c'è (un'altra versione, un'Orca installata altrove) non si legge niente.
  */
 export function depositoOrca(casa: string, posto: Posto = postoVero()): string {
-  if (posto.sistema === 'win32') return `${envPerLaCli(posto.ambiente, casa, 'win32').APPDATA}\\orca\\Local Storage\\leveldb`
-  if (posto.sistema === 'darwin') return `${casa}/Library/Application Support/orca/Local Storage/leveldb`
-  return `${posto.ambiente.XDG_CONFIG_HOME?.trim() || `${casa}/.config`}/orca/Local Storage/leveldb`
+  const dati = cartellaDatiOrca(casa, posto)
+  if (posto.sistema === 'win32') return `${dati}\\Local Storage\\leveldb`
+  return `${dati}/Local Storage/leveldb`
+}
+/** I database SQLite che Orca tiene nella sua cartella dati, e i file-di-transazione del WAL/Giornale: solo questi risvegliano il worker. */
+export const FILE_DB_ITEM = /^bot-items\.sqlite(-wal|-journal)?$/i
+export const FILE_DB_LAVORI = /^bot-work\.sqlite(-wal|-journal)?$/i
+export const FILE_DB_ORCH = /^orchestration\.db(-wal|-journal)?$/i
+/** La cartella dati dell'app di Orca (`localStorage`, database di orchestrazione, sessioni): `depositoOrca` è dentro questa. */
+export function cartellaDatiOrca(casa: string, posto: Posto = postoVero()): string {
+  if (posto.sistema === 'win32') return `${envPerLaCli(posto.ambiente, casa, 'win32').APPDATA}\\orca`
+  if (posto.sistema === 'darwin') return `${casa}/Library/Application Support/orca`
+  return `${posto.ambiente.XDG_CONFIG_HOME?.trim() || `${casa}/.config`}/orca`
 }
 /** I file del deposito: il registro delle scritture e le tabelle, col nome che dà loro LevelDB. Nessun altro si apre. */
 const FILE_DEPOSITO = /^\d{6}\.(log|ldb)$/

@@ -10,7 +10,7 @@
 // I server Orca abbinati si leggono solo se nel menu «Paired servers» del pannello se ne sceglie uno, o tutti. Quello
 // che riguarda un bot di un server (la domanda riletta, la scelta mandata, la scheda aperta) va a quel server, o niente.
 import type { OrcaWorkerApi } from 'orca/worker'
-import { CASE_BOT, comandiARotazione, dipendenzeVere, eseguibileBuono, espandi, FILE_DI_CASA, ID_BOT, leggiCiGate, leggiCliAGiri, leggiFoto, leggiFotoDeiServer, leggiItem, leggiMotore, leggiRegistro, leggiSandbox, leggiSchedeDi, mandaScelta, memoriaCli, memoriaDeposito, SANDBOX, FORSE, type Dipendenze, type Presa } from './fonti'
+import { CASE_BOT, cartellaDatiOrca, comandiARotazione, dipendenzeVere, eseguibileBuono, espandi, FILE_DB_ITEM, FILE_DB_LAVORI, FILE_DB_ORCH, FILE_DI_CASA, ID_BOT, INSIEME_COI_SERVER, leggiCiGate, leggiCliAGiri, leggiFoto, leggiFotoDeiServer, leggiItem, leggiMotore, leggiRegistro, leggiSandbox, leggiSchedeDi, mandaScelta, memoriaCli, memoriaDeposito, SANDBOX, FORSE, type Dipendenze, type Presa, type SporcoLocale } from './fonti'
 import { attesaNuove, botScelteDa, chatDiGruppo, chiaveScelta, DI_CHI_CHIEDE, componi, corto, destinoScelte, fotoDi, messaggioScelta, NOME_SERVER, normaCli, normaDomanda, normaMotore, normaSandbox, orchestratoreTra, proveFinite, quesitiDi, richiestaScelta, schedaPer, schedeApribili, cartellaDi, scelteVive, serverLetto, serverSceltoDa, testoAvviso, voceBarra, type FotoBot, type ParteCli } from './norma'
 import { EDIZIONE } from './edizione'
 import { impostazioniDa, NOME, type Impostazioni } from './opzioni'
@@ -27,17 +27,22 @@ const PRIMO_GIRO_MS = 1500
  * degli agenti e la posta; il resto (item, lavori e chat degli altri bot, automazioni) va a rotazione, e
  * l'impostazione «refreshSeconds» dice in quanto tempo la rotazione fa il giro completo.
  */
-export const GIRO_CLI_MS = 4000
+export const GIRO_CLI_MS = 30_000
 /**
- * Senza un pannello aperto il worker va a riposo: il giro sulla CLI parte una volta al minuto, e gli eventi di
- * Orca non ne fanno partire altri. La barra di stato e gli avvisi restano vivi, solo più lenti. Il pannello si
- * sente da quello che chiede: a ogni giro il worker lo avvisa (`regia.cambiato`) e lui rilegge il quadro.
+ * Senza un pannello aperto il worker va a riposo: il giro sulla CLI parte una volta ogni cinque minuti, e gli
+ * eventi di Orca non ne fanno partire altri (i database locali lo risvegliano comunque). La barra di stato e gli
+ * avvisi restano vivi, solo più lenti. Il pannello si sente da quello che chiede: a ogni giro il worker lo avvisa
+ * (`regia.cambiato`) e lui rilegge il quadro.
  */
-export const GIRO_A_RIPOSO_MS = 60_000
+export const GIRO_A_RIPOSO_MS = 300_000
 /** Se dall'inizio del giro prima, e ancora da così, nessun pannello ha chiesto niente, non ce n'è uno aperto. */
-const PANNELLO_VIVO_MS = 15_000
+const PANNELLO_VIVO_MS = 75_000
 /** Dopo un evento di Orca o un file che cambia si aspetta un attimo, per prenderne più d'uno insieme. */
 const DOPO_EVENTO_MS = 400
+/** Dopo una scrittura vera su un database SQLite locale di Orca: un attimo in più, per prenderne più d'una insieme. */
+const DOPO_EVENTO_DB_MS = 900
+/** Mai due risvegli da database più vicini di così; un giro in corso li aspetta comunque alla fine. */
+const MINIMO_TRA_EVENTI_DB_MS = 3_000
 /** Mai due giri più vicini di così, nemmeno sotto una raffica di eventi. */
 const MINIMO_TRA_GIRI_MS = 1000
 
@@ -69,11 +74,19 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   // L'ultima richiesta di un pannello, e se il worker è a riposo perché nessun pannello è aperto.
   let ultimoPannello = -Infinity
   let riposo = false
+  // Se il pannello è davvero visibile, detto da lui (`regia.visibile`): null = non l'ha mai detto (pannello vecchio),
+  // true = visibile, false = nascosto di suo → riposo subito, senza aspettare che il tempo passi.
+  let pannelloVisibile: boolean | null = null
   let viva = true
+  // Quando è finita l'ultima lettura guidata da una scrittura sui database locali: tiene lontani i risvegli di fila.
+  let ultimoEventoDb = -Infinity
+  // Che cosa è cambiato in locale dai database guardati (`bot`, `item`, `lavori`, `orch`) e dagli eventi di Orca (`schede`).
+  const sporcoLocale: SporcoLocale = { bot: false, item: false, lavori: false, orch: false, schede: false }
   // Cosa deve fare il prossimo giro: i file locali (Motore, case dei bot) si rileggono sempre, la CLI solo
   // se `cli`, e tutta insieme se `tutto` (il primo giro, e quando si preme «refresh»).
   // `ancora`: qualcosa è cambiato mentre un giro girava, quindi ne serve un altro appena finisce.
-  const daFare = { cli: true, tutto: true, ancora: false }
+  // `soloLocale`: il risveglio viene diretto da un database di qui: si legge solo lo sporco, i server abbinati non si toccano.
+  const daFare = { cli: true, tutto: true, ancora: false, soloLocale: false }
   let inCorsoTutto = false
   const memoria = memoriaCli()
   // Ultimi dati buoni della CLI: restano a schermo, con la loro età, se la CLI smette di rispondere.
@@ -132,7 +145,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
    * I file che cambiano fanno partire un giro, senza aspettare il tempo: il file di stato facoltativo
    * (solo se le impostazioni ne indicano uno), la cartella delle case dei bot (un bot nuovo) e, in ogni casa, bot.json, avatar.png e pfp.*. Si guarda
    * e basta; a ogni giro l'elenco si riallinea (case nuove, file di stato cambiato o tolto, sguardi persi).
-   * Se uno sguardo perde un cambio c'è la rete di sicurezza: ogni giro a tempo (4 secondi dopo il precedente, un minuto a riposo) rilegge il
+   * Se uno sguardo perde un cambio c'è la rete di sicurezza: ogni giro a tempo (30 secondi dopo il precedente, cinque minuti a riposo) rilegge il
    * bot.json di ogni bot e riguarda misura e data della sua immagine, sguardi o no.
    */
   function guarda(percorsoStato: string): void {
@@ -143,7 +156,21 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     const voluti = new Map<string, (nome: string | null) => void>()
     if (taglio > 0) voluti.set(stato.slice(0, taglio), (nome) => (nome === null || nome === stato.slice(taglio + 1)) && chiedi(false))
     // Nella cartella delle case cambia qualcosa quando nasce o sparisce un bot: serve anche la CLI.
-    voluti.set(radice, () => chiedi(true))
+    voluti.set(radice, () => {
+      sporcoLocale.bot = true
+      chiedi(true)
+    })
+    // I database SQLite dell'app di Orca, nella sua cartella dati: una scrittura vera (wal o giornale) sveglia il
+    // worker anche a riposo, ma solo per l'ambito scritto. Tutto il resto (sessioni, log) passa senza costare niente.
+    const datiOrca = cartellaDatiOrca(dip.casa, dip.posto)
+    voluti.set(datiOrca, (nome) => {
+      if (!nome) return
+      if (FILE_DB_ITEM.test(nome)) sporcoLocale.item = true
+      else if (FILE_DB_LAVORI.test(nome)) sporcoLocale.lavori = true
+      else if (FILE_DB_ORCH.test(nome)) sporcoLocale.orch = true
+      else return
+      daEventoDb()
+    })
     // In una casa conta la faccia del bot. Orca riscrive bot.json e avatar.png con «scrivi e rinomina»:
     // lo sguardo sulla cartella regge (uno sul file no, resterebbe sul file vecchio), ma dopo ogni cambio
     // si ricollega lo stesso, così non resta mai appeso a qualcosa che non c'è più.
@@ -189,7 +216,10 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   async function giro(): Promise<Quadro> {
     const adesso = dip.adesso()
     const conCli = daFare.cli, tutto = daFare.tutto
-    daFare.cli = daFare.tutto = daFare.ancora = false
+    const soloLocale = daFare.soloLocale && !tutto
+    daFare.cli = daFare.tutto = daFare.ancora = daFare.soloLocale = false
+    // Fotogramma dello sporco: alla fine del giro si considera pagato solo quello partito prima di lui.
+    const sporcoGiro: SporcoLocale = { ...sporcoLocale }
     inCorsoTutto = conCli && tutto
     ultimoGiro = adesso
     const imp = await leggiImpostazioni()
@@ -197,16 +227,25 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
 
     const server = await caricaServer()
 
+    // Gli sguardi sui database locali di Orca sono accesi: il giro a tempo è una rete di sicurezza, non la fonte dei dati.
+    const osservaDb = occhi.has(cartellaDatiOrca(dip.casa, dip.posto))
+
     if (conCli) {
       ultimoCli = adesso
       try {
         // La rotazione fa il giro completo nel tempo dell'impostazione: tra 10 e 300 secondi.
-        const quanti = Math.ceil((comandiARotazione(memoria.grezza?.bots.length ?? 0, 1 + (memoria.grezza?.server?.filter((s) => s.letto).length ?? 0)) * GIRO_CLI_MS) / (imp.secondi * 1000))
+        const quanti = riposo
+          ? 1
+          : Math.min(4, Math.max(1, Math.ceil((comandiARotazione(memoria.grezza?.bots.length ?? 0, 1 + (memoria.grezza?.server?.filter((s) => s.letto).length ?? 0)) * 4_000) / (imp.secondi * 1000))))
         // La coda si legge a ogni giro: gli item del bot scelto, o di tutti quando non ne è scelto nessuno.
         const orchestratore = quadro?.coda.presente && !quadro.coda.diTutti ? quadro.bot.find((b) => b.nome === quadro?.coda.bot)?.id : undefined
-        const grezza = await leggiCliAGiri(dip, imp.orca, memoria, { tutto, quanti, prioritario: orchestratore ?? imp.codaBot, tuttiGliItem: !imp.codaBot, server: server?.via })
+        const grezza = await leggiCliAGiri(dip, imp.orca, memoria, { tutto, quanti, prioritario: orchestratore ?? imp.codaBot, tuttiGliItem: !imp.codaBot, server: server?.via, osservaDb, sporco: sporcoGiro, soloLocale, concorrenza: riposo ? 1 : INSIEME_COI_SERVER, conciliaMs: GIRO_A_RIPOSO_MS })
         itemLetti = new Set(grezza.letti)
         cli = { parte: normaCli(grezza, dip.casa), quando: adesso, errore: null }
+        // Lettura riuscita: lo sporco fotografato all'inizio del giro è pagato. Quello arrivato mentre il giro
+        // leggeva non è in `sporcoGiro` e resta per il prossimo. Un risveglio da database segna la sua fine.
+        if (soloLocale) ultimoEventoDb = dip.adesso()
+        for (const campo of Object.keys(sporcoGiro) as (keyof SporcoLocale)[]) if (sporcoGiro[campo]) sporcoLocale[campo] = false
       } catch (e) {
         cli = { ...cli, errore: messaggio(e) }
       } finally {
@@ -215,7 +254,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
       }
     }
 
-    // La rete di sicurezza delle foto: a ogni giro, quindi anche in quelli a tempo (4 secondi dopo il precedente, un minuto a riposo), si rilegge il bot.json
+    // La rete di sicurezza delle foto: a ogni giro, quindi anche in quelli a tempo (30 secondi dopo il precedente, cinque minuti a riposo), si rilegge il bot.json
     // di ogni bot (è lui che comanda) e si riguardano misura e data della sua immagine.
     try {
       foto = await leggiFoto(dip, undefined, foto)
@@ -283,7 +322,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     const automazioni = cli.parte ? null : ((await EDIZIONE.automazioni?.(orca)) ?? null)
 
     const fine = dip.adesso()
-    const nuovo = componi({ ...inPiu, adesso: fine, giroMs: GIRO_CLI_MS, cli, motore, motoreSpento: !percorsoStato, api: { workspaces, automazioni }, botInArrivo: imp.botAttesi, foto: [...foto, ...fotoServer], casa: dip.casa, opzioni: imp, fermo: !imp.animazioni, sandbox, ciGate })
+    const nuovo = componi({ ...inPiu, adesso: fine, giroMs: traGiriCli(), cli, motore, motoreSpento: !percorsoStato, api: { workspaces, automazioni }, botInArrivo: imp.botAttesi, foto: [...foto, ...fotoServer], casa: dip.casa, opzioni: imp, fermo: !imp.animazioni, sandbox, ciGate })
     if (!EDIZIONE.scelteAllaCoda) nuovo.invioScelte = destinoScelte(nuovo.bot, await caricaBotScelte())
     if (server) nuovo.serverScelto = server
     nuovo.scelte = await scelteDel(nuovo, conCli && !cli.errore && !cli.parte?.parziale && codaLetta(nuovo, imp), fine)
@@ -642,12 +681,13 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
       scadenza = Infinity
       inCorso = giro().finally(() => {
         inCorso = null
-        // Un pannello aperto chiede il quadro a ogni giro: se nessuno ha chiesto niente da prima che questo
-        // cominciasse, si va a riposo (un giro lento non conta come pannello chiuso).
-        riposo = ultimoPannello < ultimoGiro - PANNELLO_VIVO_MS
-        // Qualcuno ha chiesto un giro mentre questo girava: parte appena si può. Altrimenti il prossimo
-        // è quello a tempo sulla CLI.
-        if (daFare.cli || daFare.ancora) programma(DOPO_EVENTO_MS)
+        // Il pannello dice lui se è visibile (`regia.visibile`): nascosto, si va a riposo subito. Un pannello che
+        // non l'ha mai detto (vecchio) si sente da quello che chiede: se nessuno ha chiesto niente da prima che
+        // questo giro cominciasse, si va a riposo comunque (un giro lento non conta come pannello chiuso).
+        riposo = pannelloVisibile === false || ultimoPannello < ultimoGiro - PANNELLO_VIVO_MS
+        // Qualcuno ha chiesto un giro mentre questo girava: parte appena si può (il risveglio da database prima
+        // di tutto). Altrimenti il prossimo è quello a tempo sulla CLI.
+        if (daFare.cli || daFare.ancora) programma(daFare.soloLocale ? DOPO_EVENTO_DB_MS : DOPO_EVENTO_MS)
         else programma(traGiriCli() - (dip.adesso() - ultimoCli), true)
       })
     }
@@ -671,7 +711,7 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     })
   }
 
-  /** Quanto si aspetta dalla fine di un giro sulla CLI: 4 secondi con un pannello aperto, un minuto a riposo. */
+  /** Quanto si aspetta dalla fine di un giro sulla CLI: 30 secondi con un pannello aperto, cinque minuti a riposo. */
   const traGiriCli = (): number => (riposo ? GIRO_A_RIPOSO_MS : GIRO_CLI_MS)
 
   /**
@@ -687,6 +727,8 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
 
   /** Qualcosa è cambiato (un evento di Orca, un file): un giro presto, con la CLI se serve. Mai due insieme. */
   function chiedi(conCli: boolean): void {
+    // Una richiesta piena di CLI vince su un risveglio locale-only: il giro che parte leggerà il solito tutto.
+    if (conCli) daFare.soloLocale = false
     // A riposo quello che vuole la CLI aspetta il giro del minuto.
     if (conCli && riposo) return
     if (conCli) daFare.cli = true
@@ -696,13 +738,30 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
   }
 
   /**
-   * Un evento di Orca. Il giro a tempo parte comunque entro GIRO_CLI_MS dalla fine del precedente (un minuto a
+   * Un evento di Orca. Il giro a tempo parte comunque entro GIRO_CLI_MS dalla fine del precedente (cinque minuti a
    * riposo): un evento non ne aggiunge, o con tanti agenti al lavoro i giri tornerebbero uno dietro l'altro.
-   * Mentre un giro gira non si chiede niente, nemmeno prima che abbia cominciato a leggere.
+   * Mentre un giro gira non si chiede niente, nemmeno prima che abbia cominciato a leggere. Le schede sporche
+   * restano segnate comunque: il prossimo giro (a tempo o da database) le legge.
    */
   function daEvento(): void {
+    sporcoLocale.schede = true
     if (inCorso || dip.adesso() - ultimoCli < GIRO_CLI_MS) return
     chiedi(true)
+  }
+
+  /**
+   * Una scrittura vera su un database SQLite di questo computer (`bot-items.sqlite`, `bot-work.sqlite`,
+   * `orchestration.db`): è il risveglio che conta, e arriva anche a riposo.
+   */
+  function daEventoDb(): void {
+    // Real local SQLite WAL write: wakes even from rest, debounced and scoped ONLY to dirty local DB commands!
+    daFare.cli = true
+    if (!daFare.tutto) daFare.soloLocale = true
+    daFare.ancora = true
+    if (!inCorso) {
+      const attesa = Math.max(DOPO_EVENTO_DB_MS, MINIMO_TRA_EVENTI_DB_MS - (dip.adesso() - ultimoEventoDb))
+      programma(attesa)
+    }
   }
 
   /** «Aggiorna» dal pannello: rilegge tutto adesso, e risponde col quadro nuovo. */
@@ -791,9 +850,27 @@ export function avvia(orca: OrcaWorkerApi, dip: Dipendenze = dipendenzeVere()): 
     return nonTrovato
   }
 
-  orca.panels.handle('regia.quadro', async () => {
-    visto()
+  orca.panels.handle('regia.quadro', async (chiesta?: { passivo?: boolean }) => {
+    // Una lettura passiva (pannello inattivo) non segna il pannello come visto: non lo risveglia dal riposo.
+    if (!chiesta?.passivo && pannelloVisibile !== false) visto()
     return quadro ?? (await aggiorna())
+  })
+  orca.panels.handle('regia.visibile', (chiesta?: { visibile?: boolean }) => {
+    const vis = Boolean(chiesta?.visibile)
+    pannelloVisibile = vis
+    if (vis) {
+      visto()
+    } else {
+      riposo = true
+      // If a short active timer was booked, replace it with the calm rest interval immediately.
+      if (!inCorso && !daFare.soloLocale && timer) {
+        timer.annulla()
+        timer = null
+        scadenza = Infinity
+        programma(traGiriCli() - (dip.adesso() - ultimoCli), true)
+      }
+    }
+    return { ok: true as const }
   })
   orca.panels.handle('regia.aggiorna', () => {
     visto()
